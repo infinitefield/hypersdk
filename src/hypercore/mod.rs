@@ -2434,6 +2434,8 @@ mod tests {
             let payload = match request["type"].as_str() {
                 Some("spotMeta") => spot_meta,
                 Some("meta") => meta,
+                // What the exchange answers for a user with no subaccounts.
+                Some("subAccounts") => "null",
                 other => panic!("unexpected info request: {other:?}"),
             };
             let response = format!(
@@ -2500,6 +2502,19 @@ mod tests {
         assert_eq!(markets.len(), 1);
         assert_eq!(markets[0].collateral.index, 1);
         assert_eq!(markets[0].collateral.name, "USDX");
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
+    async fn subaccounts_is_empty_when_the_exchange_answers_null() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(serve_info(listener, "", ""));
+
+        let client = hypercore::mainnet().with_url(url.parse().unwrap());
+        let user = address!("0xdfc24b077bc1425ad1dea75bcb6f8158e10df303");
+
+        assert!(client.subaccounts(user).await.unwrap().is_empty());
     }
 
     #[cfg(feature = "http")]
