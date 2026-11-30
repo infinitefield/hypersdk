@@ -3911,10 +3911,13 @@ pub struct TokenDetails {
     pub genesis: Option<serde_json::Value>,
     #[serde(default)]
     pub deployer: Option<Address>,
+    /// Gas paid in the deploy auction, in HYPE.
     #[serde(default)]
-    pub deploy_gas: Option<u64>,
+    pub deploy_gas: Option<Decimal>,
+    /// Deploy time as the exchange sends it, an ISO 8601 UTC timestamp without an offset
+    /// (e.g. `2025-01-27T16:54:50.747772155`).
     #[serde(default)]
-    pub deploy_time: Option<u64>,
+    pub deploy_time: Option<String>,
     #[serde(default)]
     pub seeded_usdc: Option<Decimal>,
     #[serde(default)]
@@ -6116,6 +6119,62 @@ mod tests {
             .to_string(),
             "hip3Star:order"
         );
+    }
+
+    #[test]
+    fn token_details_deserializes_deploy_gas_and_time() {
+        // UBTC on mainnet: `deployGas` is a decimal string and `deployTime` an ISO timestamp.
+        let json = r#"{
+            "name": "UBTC",
+            "maxSupply": "21000000.0",
+            "totalSupply": "20999999.9966589585",
+            "circulatingSupply": "20999999.9966589436",
+            "szDecimals": 5,
+            "weiDecimals": 10,
+            "midPx": "60296.5",
+            "markPx": "60296.0",
+            "prevDayPx": "59217.0",
+            "genesis": {
+                "userBalances": [["0xf036a5261406a394bd63eb4df49c464634a66155", "21000000.0"]],
+                "existingTokenBalances": [],
+                "blacklistUsers": []
+            },
+            "deployer": "0xf036a5261406a394bd63eb4df49c464634a66155",
+            "deployGas": "263397.569889",
+            "deployTime": "2025-01-27T16:54:50.747772155",
+            "seededUsdc": "0.0",
+            "nonCirculatingUserBalances": [["0x0000000000000000000000000000000000000000", "0.000000013"]],
+            "futureEmissions": "0.0"
+        }"#;
+        let details: TokenDetails = serde_json::from_str(json).unwrap();
+        assert_eq!(details.deploy_gas, Some(rust_decimal::dec!(263397.569889)));
+        assert_eq!(
+            details.deploy_time.as_deref(),
+            Some("2025-01-27T16:54:50.747772155")
+        );
+
+        // PURR on mainnet: no deploy time, but `deployGas` is still a string.
+        let json = r#"{
+            "name": "PURR",
+            "maxSupply": "1000000000.0",
+            "totalSupply": "594578848.2961599827",
+            "circulatingSupply": "594578836.9896399975",
+            "szDecimals": 0,
+            "weiDecimals": 5,
+            "midPx": "0.078204",
+            "markPx": "0.078266",
+            "prevDayPx": "0.075917",
+            "genesis": null,
+            "deployer": null,
+            "deployGas": "0.0",
+            "deployTime": null,
+            "seededUsdc": "0.0",
+            "nonCirculatingUserBalances": [],
+            "futureEmissions": "0.0"
+        }"#;
+        let details: TokenDetails = serde_json::from_str(json).unwrap();
+        assert_eq!(details.deploy_gas, Some(Decimal::ZERO));
+        assert_eq!(details.deploy_time, None);
     }
 
     #[test]
