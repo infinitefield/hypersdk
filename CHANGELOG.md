@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - **Breaking**: `Liquidation::liquidated_user` is now `Option<Address>`.
-- **Breaking**: `TokenDetails::deploy_gas` is now `Option<Decimal>` and `TokenDetails::deploy_time` is now `Option<String>`.
+- **Breaking**: `TokenDetails::deploy_gas` is now `Option<Decimal>` and `TokenDetails::deploy_time` is now `Option<DeployTime>`, which holds either the timestamp string or an integer.
 - **Breaking**: `Action::CDeposit` and `Action::CWithdraw` now carry `CDepositAction` and `CWithdrawAction` and sign as user-signed EIP-712 actions (and multisig EIP-712 payloads) matching the exchange API.
 - Updated `hypersdk` and `hypecli` dependencies (`alloy` 2.6.1, `iroh` 1.5.0, `clap` 4.6.9, `serde_with` 3.25.0, `anyhow` 1.0.105, `url` 2.5.9, `bytes` 1.12.2, `rand` 0.10.4).
 
