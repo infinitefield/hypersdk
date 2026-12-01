@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - **Breaking**: `Liquidation::liquidated_user` is now `Option<Address>`.
+- **Breaking**: `TokenDetails::deploy_gas` is now `Option<Decimal>` and `TokenDetails::deploy_time` is now `Option<DeployTime>`, which holds either the timestamp string or an integer.
 - **Breaking**: `Action::CDeposit` and `Action::CWithdraw` now carry `CDepositAction` and `CWithdrawAction` and sign as user-signed EIP-712 actions (and multisig EIP-712 payloads) matching the exchange API.
 - Updated `hypersdk` and `hypecli` dependencies (`alloy` 2.6.1, `iroh` 1.5.0, `clap` 4.6.9, `serde_with` 3.25.0, `anyhow` 1.0.105, `url` 2.5.9, `bytes` 1.12.2, `rand` 0.10.4).
 
@@ -24,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `hyperevm::uniswap::sqrt_x96_to_price` no longer panics when `decimals0 + decimals1 > 28` or truncates fractional prices before squaring, and `get_pool_price` and `pool_price_from` return an error when a pool price exceeds `Decimal::MAX` (#111).
 - `userFills` snapshots no longer fail when an older liquidation fill omits `liquidatedUser` (#107).
 - `perps_from` no longer fails with `collateral token index out of bounds`, or picks the wrong collateral token, for a HIP-3 dex whose collateral token index is past the first gap in the `spotMeta` token indices.
+- `HttpClient::token_details` no longer fails with `invalid type: string "0.0", expected u64` for every token that has a `deployGas` or `deployTime`: the exchange sends `deployGas` as a decimal string and `deployTime` as an ISO timestamp.
 - `to_wei` no longer returns a value ten times too small for amounts whose scaled mantissa needs more than 96 bits (e.g. `to_wei(dec!(100_000_000_000), 18)`), and `from_wei` no longer panics above 2^96 wei or with more than 28 decimals.
 
 ## [v0.3.1] - 2026-11-13
