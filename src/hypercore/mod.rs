@@ -2405,6 +2405,7 @@ mod tests {
         listener: tokio::net::TcpListener,
         spot_meta: &'static str,
         meta: &'static str,
+        sub_accounts: &'static str,
     ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2434,8 +2435,7 @@ mod tests {
             let payload = match request["type"].as_str() {
                 Some("spotMeta") => spot_meta,
                 Some("meta") => meta,
-                // What the exchange answers for a user with no subaccounts.
-                Some("subAccounts") => "null",
+                Some("subAccounts") => sub_accounts,
                 other => panic!("unexpected info request: {other:?}"),
             };
             let response = format!(
@@ -2493,7 +2493,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(serve_info(listener, spot_meta, meta));
+        tokio::spawn(serve_info(listener, spot_meta, meta, "null"));
 
         let markets = perp_markets(url, reqwest::Client::new(), None)
             .await
@@ -2509,12 +2509,60 @@ mod tests {
     async fn subaccounts_is_empty_when_the_exchange_answers_null() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(serve_info(listener, "", ""));
+        // What the exchange answers for a user with no subaccounts.
+        tokio::spawn(serve_info(listener, "", "", "null"));
 
         let client = hypercore::mainnet().with_url(url.parse().unwrap());
         let user = address!("0xdfc24b077bc1425ad1dea75bcb6f8158e10df303");
 
         assert!(client.subaccounts(user).await.unwrap().is_empty());
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
+    async fn subaccounts_returns_the_subaccounts_the_exchange_lists() {
+        let sub_accounts = r#"[
+            {
+                "name": "test",
+                "subAccountUser": "0x0000000000000000000000000000000000000002",
+                "master": "0x0000000000000000000000000000000000000001",
+                "clearinghouseState": {
+                    "marginSummary": {
+                        "accountValue": "0.0",
+                        "totalNtlPos": "0.0",
+                        "totalRawUsd": "0.0",
+                        "totalMarginUsed": "0.0"
+                    },
+                    "crossMarginSummary": {
+                        "accountValue": "0.0",
+                        "totalNtlPos": "0.0",
+                        "totalRawUsd": "0.0",
+                        "totalMarginUsed": "0.0"
+                    },
+                    "crossMaintenanceMarginUsed": "0.0",
+                    "withdrawable": "0.0",
+                    "assetPositions": [],
+                    "time": 0
+                },
+                "spotState": { "balances": [] }
+            }
+        ]"#;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(serve_info(listener, "", "", sub_accounts));
+
+        let client = hypercore::mainnet().with_url(url.parse().unwrap());
+        let master = address!("0x0000000000000000000000000000000000000001");
+
+        let subaccounts = client.subaccounts(master).await.unwrap();
+        assert_eq!(subaccounts.len(), 1);
+        assert_eq!(subaccounts[0].name, "test");
+        assert_eq!(
+            subaccounts[0].sub_account_user,
+            address!("0x0000000000000000000000000000000000000002")
+        );
+        assert_eq!(subaccounts[0].master, master);
     }
 
     #[cfg(feature = "http")]
