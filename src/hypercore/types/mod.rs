@@ -3911,16 +3911,31 @@ pub struct TokenDetails {
     pub genesis: Option<serde_json::Value>,
     #[serde(default)]
     pub deployer: Option<Address>,
+    /// Gas paid in the deploy auction, in HYPE.
     #[serde(default)]
-    pub deploy_gas: Option<u64>,
+    pub deploy_gas: Option<Decimal>,
+    /// Deploy time as the exchange sends it.
     #[serde(default)]
-    pub deploy_time: Option<u64>,
+    pub deploy_time: Option<DeployTime>,
     #[serde(default)]
     pub seeded_usdc: Option<Decimal>,
     #[serde(default)]
     pub future_emissions: Option<serde_json::Value>,
     #[serde(default)]
     pub non_circulating_user_balances: Option<serde_json::Value>,
+}
+
+/// Deploy time of a token in [`TokenDetails`].
+///
+/// The exchange sends a timestamp string. An integer is still accepted, as it was while the
+/// field was a `u64`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum DeployTime {
+    /// ISO 8601 UTC timestamp without an offset (e.g. `2025-01-27T16:54:50.747772155`).
+    Timestamp(String),
+    /// Integer timestamp, passed through as received.
+    Integer(u64),
 }
 
 impl UserBalance {
@@ -6116,6 +6131,53 @@ mod tests {
             .to_string(),
             "hip3Star:order"
         );
+    }
+
+    #[test]
+    fn token_details_deserializes_deploy_gas_and_time() {
+        // `deployGas` is a decimal string and `deployTime` an ISO timestamp.
+        let json = r#"{
+            "name": "TEST",
+            "szDecimals": 5,
+            "weiDecimals": 10,
+            "deployGas": "263397.569889",
+            "deployTime": "2025-01-27T16:54:50.747772155"
+        }"#;
+        let details: TokenDetails = serde_json::from_str(json).unwrap();
+        assert_eq!(details.deploy_gas, Some(rust_decimal::dec!(263397.569889)));
+        assert_eq!(
+            details.deploy_time,
+            Some(DeployTime::Timestamp(
+                "2025-01-27T16:54:50.747772155".to_owned()
+            ))
+        );
+
+        // No deploy time, but `deployGas` is still a string.
+        let json = r#"{
+            "name": "TEST",
+            "szDecimals": 0,
+            "weiDecimals": 5,
+            "deployGas": "0.0",
+            "deployTime": null
+        }"#;
+        let details: TokenDetails = serde_json::from_str(json).unwrap();
+        assert_eq!(details.deploy_gas, Some(Decimal::ZERO));
+        assert_eq!(details.deploy_time, None);
+    }
+
+    #[test]
+    fn token_details_still_accepts_integer_deploy_gas_and_time() {
+        // Both fields were `u64` before, so integer payloads have to keep parsing.
+        let json = r#"{
+            "name": "TEST",
+            "szDecimals": 0,
+            "weiDecimals": 5,
+            "deployGas": 7,
+            "deployTime": 42
+        }"#;
+        let details: TokenDetails = serde_json::from_str(json).unwrap();
+        assert_eq!(details.deploy_gas, Some(Decimal::from(7)));
+        assert_eq!(details.deploy_time, Some(DeployTime::Integer(42)));
     }
 
     #[test]
