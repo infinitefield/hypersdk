@@ -999,7 +999,10 @@ impl Client {
     /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint#retrieve-a-users-subaccounts>
     pub async fn subaccounts(&self, user: Address) -> Result<Vec<SubAccount>> {
         let req = InfoRequest::SubAccounts { user };
-        self.send_info_request("subaccounts", &req).await
+        // The exchange answers `null`, not `[]`, for a user with no subaccounts.
+        let subaccounts: Option<Vec<SubAccount>> =
+            self.send_info_request("subaccounts", &req).await?;
+        Ok(subaccounts.unwrap_or_default())
     }
 
     /// Place a gossip priority bid (Dutch auction for read priority).
