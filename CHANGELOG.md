@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- `HttpClient::vault_details` no longer fails with ``unknown variant `parent`, expected `normal` `` for HLP and its child vaults: `VaultRelationshipType` now has `Parent` and `Child`.
 - `HttpClient::withdraw` (`Action::Withdraw3`) now signs the EIP-712 type `HyperliquidTransaction:Withdraw` used by the exchange and the Python SDK, instead of `HyperliquidTransaction:Withdraw3`.
 - `hyperevm::uniswap::sqrt_x96_to_price` no longer panics when `decimals0 + decimals1 > 28` or truncates fractional prices before squaring, and `get_pool_price` and `pool_price_from` return an error when a pool price exceeds `Decimal::MAX` (#111).
 - `userFills` snapshots no longer fail when an older liquidation fill omits `liquidatedUser` (#107).
