@@ -4258,6 +4258,10 @@ pub struct VaultRelationship {
 pub enum VaultRelationshipType {
     /// Normal vault relationship
     Normal,
+    /// Parent vault with child vaults (e.g. HLP)
+    Parent,
+    /// Child vault of a parent vault
+    Child,
 }
 
 /// Vault portfolio data for a specific time period.
@@ -6178,6 +6182,25 @@ mod tests {
         let details: TokenDetails = serde_json::from_str(json).unwrap();
         assert_eq!(details.deploy_gas, Some(Decimal::from(7)));
         assert_eq!(details.deploy_time, Some(DeployTime::Integer(42)));
+    }
+
+    #[test]
+    fn vault_relationship_accepts_parent_and_child() {
+        // HLP answers `parent` with its child vaults, each child answers `child`.
+        let json = r#"{
+            "type": "parent",
+            "data": {
+                "childAddresses": ["0x1111111111111111111111111111111111111111"]
+            }
+        }"#;
+        let rel: VaultRelationship = serde_json::from_str(json).unwrap();
+        assert_eq!(rel.relationship_type, VaultRelationshipType::Parent);
+
+        let rel: VaultRelationship = serde_json::from_str(r#"{"type": "child"}"#).unwrap();
+        assert_eq!(rel.relationship_type, VaultRelationshipType::Child);
+
+        let rel: VaultRelationship = serde_json::from_str(r#"{"type": "normal"}"#).unwrap();
+        assert_eq!(rel.relationship_type, VaultRelationshipType::Normal);
     }
 
     #[test]
