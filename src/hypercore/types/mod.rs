@@ -708,7 +708,7 @@ pub enum Incoming {
         #[serde(default)]
         is_snapshot: bool,
         user: Address,
-        fundings: Vec<UserFundingEntry>,
+        fundings: Vec<UserFunding>,
     },
     /// Non-funding ledger updates
     #[serde(rename_all = "camelCase")]
@@ -1676,7 +1676,7 @@ pub enum UserEvent {
     Unknown(serde_json::Value),
 }
 
-/// Funding payment event in `userEvents`.
+/// Funding payment event in `userEvents` and `userFundings`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserFunding {
@@ -5419,6 +5419,40 @@ mod tests {
                 assert_eq!(funding.funding_rate.to_string(), "0.0001");
             }
             _ => assert!(false, "Expected Incoming::UserEvents::Funding"),
+        }
+    }
+
+    #[test]
+    fn test_incoming_user_fundings() {
+        // Snapshot frame as sent by mainnet. Unlike the `userFunding` info reply the
+        // entries are flat, with no `delta` wrapper and no `hash`.
+        let json = r#"{
+            "channel":"userFundings",
+            "data":{
+                "isSnapshot":true,
+                "user":"0xf5d81a135f756ca16544e53c20fc20643ec3ad53",
+                "fundings":[
+                    {"time":1796256000037,"coin":"USELESS","usdc":"-0.003973","szi":"3289.0","fundingRate":"0.0000125","nSamples":null},
+                    {"time":1796259600005,"coin":"BTC","usdc":"1.168889","szi":"-1.72439","fundingRate":"0.0000114382","nSamples":null}
+                ]
+            }
+        }"#;
+
+        let incoming: Incoming = serde_json::from_str(json).unwrap();
+        match incoming {
+            Incoming::UserFundings {
+                is_snapshot,
+                fundings,
+                ..
+            } => {
+                assert!(is_snapshot);
+                assert_eq!(fundings.len(), 2);
+                assert_eq!(fundings[1].coin, "BTC");
+                assert_eq!(fundings[1].usdc.to_string(), "1.168889");
+                assert_eq!(fundings[1].szi.to_string(), "-1.72439");
+                assert_eq!(fundings[1].funding_rate.to_string(), "0.0000114382");
+            }
+            other => panic!("expected Incoming::UserFundings, got {other:?}"),
         }
     }
 
