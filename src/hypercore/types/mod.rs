@@ -1612,16 +1612,21 @@ impl Fill {
         self.px * self.sz
     }
 
-    /// Returns true if this fill opened a position (closed_pnl is zero).
+    /// Returns true if this fill opened a position. The inverse of [`is_closing`](Self::is_closing).
     #[must_use]
     pub fn is_opening(&self) -> bool {
-        self.closed_pnl.is_zero()
+        !self.is_closing()
     }
 
-    /// Returns true if this fill closed a position (closed_pnl is non-zero).
+    /// Returns true if this fill closed a position.
+    ///
+    /// A close at the entry price has a closed_pnl of zero, so the direction is checked first.
     #[must_use]
     pub fn is_closing(&self) -> bool {
-        !self.closed_pnl.is_zero()
+        matches!(
+            self.dir,
+            FillDirection::CloseLong | FillDirection::CloseShort
+        ) || !self.closed_pnl.is_zero()
     }
 
     /// Returns true if this was a maker fill (added liquidity).
@@ -5533,6 +5538,17 @@ mod tests {
             }
             _ => assert!(false, "Expected Incoming::UserTwapSliceFills"),
         }
+    }
+
+    #[test]
+    fn break_even_close_is_a_closing_fill() {
+        // Mainnet BTC fill that closed part of a long at its entry price.
+        let fill: Fill = serde_json::from_str(
+            r#"{"coin":"BTC","px":"51885.0","sz":"0.00189","side":"A","time":1796352211376,"startPosition":"0.01719","dir":"Close Long","closedPnl":"0.0","hash":"0xe43fde4985696093e5b9044a30b915020475002f206c7f658808899c446d3a7e","oid":624185547147,"crossed":false,"fee":"0.010002","tid":856592590053563,"cloid":"0x0000000000000000ae1eb717e103f830","feeToken":"USDC","twapId":null}"#,
+        )
+        .unwrap();
+        assert!(fill.is_closing());
+        assert!(!fill.is_opening());
     }
 
     #[test]
