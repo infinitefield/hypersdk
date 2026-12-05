@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **Breaking**: `Incoming::UserFundings::fundings` is now `Vec<UserFunding>`. The `userFundings` feed sends flat entries without the `delta` wrapper and `hash` of the `userFunding` info reply, so every frame of it failed to parse.
 - **Breaking**: `Liquidation::liquidated_user` is now `Option<Address>`.
+- **Breaking**: `HttpClient::multi_sig_config` now returns `Option<MultiSigConfig>`. The exchange answers `null` for an account that is not a multisig, which failed with `invalid type: null, expected struct MultiSigConfig`.
 - **Breaking**: `TokenDetails::deploy_gas` is now `Option<Decimal>` and `TokenDetails::deploy_time` is now `Option<DeployTime>`, which holds either the timestamp string or an integer.
 - **Breaking**: `Action::CDeposit` and `Action::CWithdraw` now carry `CDepositAction` and `CWithdrawAction` and sign as user-signed EIP-712 actions (and multisig EIP-712 payloads) matching the exchange API.
 - Updated `hypersdk` and `hypecli` dependencies (`alloy` 2.6.1, `iroh` 1.5.0, `clap` 4.6.9, `serde_with` 3.25.0, `anyhow` 1.0.105, `url` 2.5.9, `bytes` 1.12.2, `rand` 0.10.4).
