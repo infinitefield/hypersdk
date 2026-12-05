@@ -777,7 +777,8 @@ impl Client {
     /// Retrieves the multi-signature wallet configuration for a user.
     ///
     /// Returns the list of authorized signers and the signature threshold required
-    /// for executing transactions on behalf of a multisig account.
+    /// for executing transactions on behalf of a multisig account, or `None` when the
+    /// account is not a multisig. The exchange answers `null` for those.
     ///
     /// # Arguments
     ///
@@ -793,7 +794,10 @@ impl Client {
     /// let multisig_addr = "0x1234567890abcdef1234567890abcdef12345678".parse()?;
     ///
     /// // Get multisig configuration
-    /// let config = client.multi_sig_config(multisig_addr).await?;
+    /// let Some(config) = client.multi_sig_config(multisig_addr).await? else {
+    ///     println!("Not a multisig account");
+    ///     return Ok(());
+    /// };
     ///
     /// println!("Multisig requires {} of {} signatures",
     ///     config.threshold,
@@ -806,7 +810,7 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn multi_sig_config(&self, user: Address) -> Result<MultiSigConfig> {
+    pub async fn multi_sig_config(&self, user: Address) -> Result<Option<MultiSigConfig>> {
         let req = InfoRequest::UserToMultiSigSigners { user };
         self.send_info_request("multi_sig_config", &req).await
     }

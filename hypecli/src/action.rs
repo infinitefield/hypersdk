@@ -154,7 +154,10 @@ impl ActionArgs {
         build: impl FnOnce(Address, u64) -> anyhow::Result<Action>,
     ) -> anyhow::Result<OkResponse> {
         if let Some(account) = self.multi_sig_addr {
-            let config = client.multi_sig_config(account).await?;
+            let config = client
+                .multi_sig_config(account)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("{account} is not a multisig account"))?;
             let signers = find_signers(&self.signer, &config.authorized_users).await?;
             let nonce = NonceHandler::default().next();
             let action = build(account, nonce)?;

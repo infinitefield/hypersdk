@@ -237,7 +237,7 @@ impl ValidatorInfoCmd {
         );
 
         match multisig {
-            Ok(cfg) if !cfg.authorized_users.is_empty() => {
+            Ok(Some(cfg)) if !cfg.authorized_users.is_empty() => {
                 let signers = cfg
                     .authorized_users
                     .iter()

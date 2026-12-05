@@ -219,7 +219,10 @@ impl From<MultiSigSendAsset> for crate::send::SendCmd {
 
 async fn update(cmd: UpdateMultiSigCmd) -> anyhow::Result<()> {
     let hl = HttpClient::new(cmd.chain);
-    let multisig_config = hl.multi_sig_config(cmd.multi_sig_addr).await?;
+    let multisig_config = hl
+        .multi_sig_config(cmd.multi_sig_addr)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("{} is not a multisig account", cmd.multi_sig_addr))?;
     let signers = find_signers(&cmd.common, &multisig_config.authorized_users).await?;
 
     for s in &signers {
@@ -257,7 +260,10 @@ async fn update(cmd: UpdateMultiSigCmd) -> anyhow::Result<()> {
 
 async fn convert_to_normal_user(cmd: ToNormalUserCmd) -> anyhow::Result<()> {
     let hl = HttpClient::new(cmd.chain);
-    let multisig_config = hl.multi_sig_config(cmd.multi_sig_addr).await?;
+    let multisig_config = hl
+        .multi_sig_config(cmd.multi_sig_addr)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("{} is not a multisig account", cmd.multi_sig_addr))?;
     let signers = find_signers(&cmd.common, &multisig_config.authorized_users).await?;
 
     for s in &signers {
@@ -299,7 +305,8 @@ async fn convert_to_normal_user(cmd: ToNormalUserCmd) -> anyhow::Result<()> {
 async fn sign(cmd: MultiSigSign) -> anyhow::Result<()> {
     let multisig_config = HttpClient::new(cmd.chain)
         .multi_sig_config(cmd.multi_sig_addr)
-        .await?;
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("{} is not a multisig account", cmd.multi_sig_addr))?;
     let signers = find_signers(&cmd.common, &multisig_config.authorized_users).await?;
     let key = utils::make_key(&signers[0]);
 
