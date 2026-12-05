@@ -2518,6 +2518,19 @@ mod tests {
         assert!(client.subaccounts(user).await.unwrap().is_empty());
     }
 
+    #[test]
+    fn multi_sig_config_is_none_for_a_normal_account() {
+        // What the exchange answers for an account that is not a multisig.
+        let config: Option<types::MultiSigConfig> = serde_json::from_str("null").unwrap();
+        assert!(config.is_none());
+
+        let config: Option<types::MultiSigConfig> = serde_json::from_str(
+            r#"{"authorizedUsers":["0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"],"threshold":1}"#,
+        )
+        .unwrap();
+        assert_eq!(config.unwrap().threshold, 1);
+    }
+
     #[cfg(feature = "http")]
     #[tokio::test]
     async fn subaccounts_returns_the_subaccounts_the_exchange_lists() {
