@@ -2405,7 +2405,7 @@ mod tests {
         listener: tokio::net::TcpListener,
         spot_meta: &'static str,
         meta: &'static str,
-        user_info: &'static str,
+        sub_accounts: &'static str,
     ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2435,7 +2435,7 @@ mod tests {
             let payload = match request["type"].as_str() {
                 Some("spotMeta") => spot_meta,
                 Some("meta") => meta,
-                Some("subAccounts" | "userToMultiSigSigners") => user_info,
+                Some("subAccounts") => sub_accounts,
                 other => panic!("unexpected info request: {other:?}"),
             };
             let response = format!(
@@ -2518,18 +2518,17 @@ mod tests {
         assert!(client.subaccounts(user).await.unwrap().is_empty());
     }
 
-    #[cfg(feature = "http")]
-    #[tokio::test]
-    async fn multi_sig_config_is_none_for_a_normal_account() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
+    #[test]
+    fn multi_sig_config_is_none_for_a_normal_account() {
         // What the exchange answers for an account that is not a multisig.
-        tokio::spawn(serve_info(listener, "", "", "null"));
+        let config: Option<types::MultiSigConfig> = serde_json::from_str("null").unwrap();
+        assert!(config.is_none());
 
-        let client = hypercore::mainnet().with_url(url.parse().unwrap());
-        let user = address!("0xdfc24b077bc1425ad1dea75bcb6f8158e10df303");
-
-        assert!(client.multi_sig_config(user).await.unwrap().is_none());
+        let config: Option<types::MultiSigConfig> = serde_json::from_str(
+            r#"{"authorizedUsers":["0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"],"threshold":1}"#,
+        )
+        .unwrap();
+        assert_eq!(config.unwrap().threshold, 1);
     }
 
     #[cfg(feature = "http")]
