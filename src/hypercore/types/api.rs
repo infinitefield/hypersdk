@@ -364,45 +364,41 @@ impl Action {
             | Action::MultiSig(_) => return None,
 
             // Actions signed as EIP-712 typed data.
-            Action::UsdSend(inner) => get_typed_data::<solidity::UsdSend>(inner, chain, None),
-            Action::SendAsset(inner) => get_typed_data::<solidity::SendAsset>(inner, chain, None),
+            Action::UsdSend(inner) => get_typed_data::<solidity::UsdSend>(inner, chain),
+            Action::SendAsset(inner) => get_typed_data::<solidity::SendAsset>(inner, chain),
             Action::SendToEvmWithData(inner) => {
-                get_typed_data::<solidity::SendToEvmWithData>(inner, chain, None)
+                get_typed_data::<solidity::SendToEvmWithData>(inner, chain)
             }
-            Action::SpotSend(inner) => get_typed_data::<solidity::SpotSend>(inner, chain, None),
-            Action::ApproveAgent(inner) => {
-                get_typed_data::<solidity::ApproveAgent>(inner, chain, None)
-            }
+            Action::SpotSend(inner) => get_typed_data::<solidity::SpotSend>(inner, chain),
+            Action::ApproveAgent(inner) => get_typed_data::<solidity::ApproveAgent>(inner, chain),
             Action::ApproveBuilderFee(inner) => {
-                get_typed_data::<solidity::ApproveBuilderFee>(inner, chain, None)
+                get_typed_data::<solidity::ApproveBuilderFee>(inner, chain)
             }
             Action::ConvertToMultiSigUser(inner) => {
-                get_typed_data::<solidity::ConvertToMultiSigUser>(inner, chain, None)
+                get_typed_data::<solidity::ConvertToMultiSigUser>(inner, chain)
             }
             Action::UserDexAbstraction(inner) => {
-                get_typed_data::<solidity::UserDexAbstraction>(inner, chain, None)
+                get_typed_data::<solidity::UserDexAbstraction>(inner, chain)
             }
             Action::UserSetAbstraction(inner) => {
-                get_typed_data::<solidity::UserSetAbstraction>(inner, chain, None)
+                get_typed_data::<solidity::UserSetAbstraction>(inner, chain)
             }
             Action::UserPortfolioMargin(inner) => {
-                get_typed_data::<solidity::UserPortfolioMargin>(inner, chain, None)
+                get_typed_data::<solidity::UserPortfolioMargin>(inner, chain)
             }
             Action::LinkStakingUser(inner) => {
-                get_typed_data::<solidity::LinkStakingUser>(inner, chain, None)
+                get_typed_data::<solidity::LinkStakingUser>(inner, chain)
             }
             Action::StakingLinkDisableTradingUser(inner) => {
-                get_typed_data::<solidity::StakingLinkDisableTradingUser>(inner, chain, None)
+                get_typed_data::<solidity::StakingLinkDisableTradingUser>(inner, chain)
             }
-            Action::Withdraw3(inner) => get_typed_data::<solidity::Withdraw>(inner, chain, None),
+            Action::Withdraw3(inner) => get_typed_data::<solidity::Withdraw>(inner, chain),
             Action::UsdClassTransfer(inner) => {
-                get_typed_data::<solidity::UsdClassTransfer>(inner, chain, None)
+                get_typed_data::<solidity::UsdClassTransfer>(inner, chain)
             }
-            Action::CDeposit(inner) => get_typed_data::<solidity::CDeposit>(inner, chain, None),
-            Action::CWithdraw(inner) => get_typed_data::<solidity::CWithdraw>(inner, chain, None),
-            Action::TokenDelegate(inner) => {
-                get_typed_data::<solidity::TokenDelegate>(inner, chain, None)
-            }
+            Action::CDeposit(inner) => get_typed_data::<solidity::CDeposit>(inner, chain),
+            Action::CWithdraw(inner) => get_typed_data::<solidity::CWithdraw>(inner, chain),
+            Action::TokenDelegate(inner) => get_typed_data::<solidity::TokenDelegate>(inner, chain),
         };
         Some(typed_data)
     }
@@ -434,7 +430,7 @@ impl Action {
             };
 
             Ok(Some(get_typed_data::<solidity::SendMultiSig>(
-                &envelope, chain, None,
+                &envelope, chain,
             )))
         } else {
             Ok(self.user_signed_typed_data(chain))
@@ -2363,7 +2359,7 @@ mod tests {
 
         let typed_data = match &action {
             Action::SendToEvmWithData(inner) => {
-                get_typed_data::<solidity::SendToEvmWithData>(inner, Chain::Mainnet, None)
+                get_typed_data::<solidity::SendToEvmWithData>(inner, Chain::Mainnet)
             }
             _ => unreachable!(),
         };

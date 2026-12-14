@@ -384,52 +384,17 @@ pub(super) fn rmp_hash<T: Serialize>(
     Ok(B256::from(signature))
 }
 
-/// Returns the EIP-712 typed data for a message.
-///
-/// This function creates the TypedData structure required for EIP-712 signing,
-/// including the domain, types, and message data.
-///
-/// # Arguments
-///
-/// * `msg` - The message to create typed data for
-/// * `multi_sig` - Optional multisig information (multisig user address, outer signer address)
-///
-/// # Returns
-///
-/// A TypedData structure ready for EIP-712 signing.
-///
-/// # Type Parameters
-///
-/// * `T` - The Solidity struct type that defines the message structure
-pub(super) fn get_typed_data<T: SolStruct>(
-    msg: &impl Serialize,
-    chain: Chain,
-    multi_sig: Option<(Address, Address)>,
-) -> TypedData {
-    let mut resolver = Resolver::from_struct::<T>();
-    resolver
-        .ingest_string(T::eip712_encode_type())
-        .expect("failed to ingest EIP-712 type");
-
-    let mut types = Eip712Types::from(&resolver);
+/// Returns the EIP-712 typed data for a message, with the primary type renamed to
+/// `HyperliquidTransaction:<T::NAME>`.
+pub(super) fn get_typed_data<T: SolStruct>(msg: &impl Serialize, chain: Chain) -> TypedData {
+    let mut types = Eip712Types::from(&Resolver::from_struct::<T>());
     let agent_type = types.remove(T::NAME).unwrap();
-
-    let mut msg = serde_json::to_value(msg).unwrap();
-    if let Some((multi_sig_address, lead)) = multi_sig {
-        let obj = msg.as_object_mut().unwrap();
-        obj.insert(
-            "payloadMultiSigUser".into(),
-            multi_sig_address.to_string().to_lowercase().into(),
-        );
-        obj.insert("outerSigner".into(), lead.to_string().to_lowercase().into());
-    }
-
     types.insert(format!("{HYPERLIQUID_EIP_PREFIX}{}", T::NAME), agent_type);
 
     TypedData {
         domain: chain.domain(),
         resolver: Resolver::from(types),
         primary_type: format!("{HYPERLIQUID_EIP_PREFIX}{}", T::NAME),
-        message: msg,
+        message: serde_json::to_value(msg).unwrap(),
     }
 }
