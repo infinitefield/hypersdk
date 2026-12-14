@@ -12,13 +12,27 @@ use super::{
 };
 use crate::Address;
 
+/// Builds a POST of `request` to the `/info` path of `core_url`.
+///
+/// It stops short of sending so each caller keeps its own context on the send error, and a
+/// bad URL keeps failing without one.
+fn post_info(
+    client: &reqwest::Client,
+    core_url: impl IntoUrl,
+    request: &InfoRequest,
+) -> reqwest::Result<reqwest::RequestBuilder> {
+    let mut url = core_url.into_url()?;
+    url.set_path("/info");
+    Ok(client.post(url).json(request))
+}
+
 async fn raw_spot_markets(
     core_url: impl IntoUrl,
     client: reqwest::Client,
 ) -> anyhow::Result<SpotTokens> {
-    let mut url = core_url.into_url()?;
-    url.set_path("/info");
-    let resp = client.post(url).json(&InfoRequest::SpotMeta).send().await?;
+    let resp = post_info(&client, core_url, &InfoRequest::SpotMeta)?
+        .send()
+        .await?;
     Ok(resp.json().await?)
 }
 
@@ -152,12 +166,7 @@ pub async fn perp_dexes(
     core_url: impl IntoUrl,
     client: reqwest::Client,
 ) -> anyhow::Result<Vec<Dex>> {
-    let mut url = core_url.into_url()?;
-    url.set_path("/info");
-
-    let resp = client
-        .post(url)
-        .json(&InfoRequest::PerpDexs)
+    let resp = post_info(&client, core_url, &InfoRequest::PerpDexs)?
         .send()
         .await
         .context("info")?;
@@ -200,16 +209,14 @@ pub async fn perp_markets(
     client: reqwest::Client,
     dex: Option<Dex>,
 ) -> anyhow::Result<Vec<PerpMarket>> {
-    let mut url = core_url.into_url()?;
-    url.set_path("/info");
+    let url = core_url.into_url()?;
 
     // get it to gather the collateral token
     let spot = raw_spot_markets(url.clone(), client.clone()).await?;
-    let resp = client
-        .post(url)
-        .json(&InfoRequest::Meta {
-            dex: dex.as_ref().map(|dex| dex.name.clone()),
-        })
+    let request = InfoRequest::Meta {
+        dex: dex.as_ref().map(|dex| dex.name.clone()),
+    };
+    let resp = post_info(&client, url, &request)?
         .send()
         .await
         .context("meta")?;
@@ -261,12 +268,7 @@ pub async fn outcome_meta(
     core_url: impl IntoUrl,
     client: reqwest::Client,
 ) -> anyhow::Result<OutcomeMeta> {
-    let mut url = core_url.into_url()?;
-    url.set_path("/info");
-
-    let resp = client
-        .post(url)
-        .json(&InfoRequest::OutcomeMeta)
+    let resp = post_info(&client, core_url, &InfoRequest::OutcomeMeta)?
         .send()
         .await
         .context("info")?;
