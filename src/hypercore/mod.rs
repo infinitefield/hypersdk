@@ -1476,7 +1476,8 @@ impl PartialEq for SpotToken {
 impl Eq for SpotToken {}
 
 /// One side of an outcome market.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutcomeSideSpec {
     /// Side name (e.g., "Yes", "No")
     pub name: String,
@@ -1484,7 +1485,7 @@ pub struct OutcomeSideSpec {
 
 /// Outcome market.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(from = "RawOutcomeInfo")]
+#[serde(rename_all = "camelCase")]
 pub struct OutcomeInfo {
     /// Outcome ID
     pub outcome: u32,
@@ -1500,11 +1501,13 @@ pub struct OutcomeInfo {
     /// listed without one, such as the daily "Recurring" markets
     pub venue: Option<String>,
     /// The deployer fee scale for this outcome, if its deployer set one
+    #[serde(default, with = "rust_decimal::serde::str_option")]
     pub deployer_fee_scale: Option<Decimal>,
 }
 
 /// Groups multiple outcomes into a question.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutcomeQuestion {
     /// Question ID
     pub question: u32,
@@ -1515,15 +1518,20 @@ pub struct OutcomeQuestion {
     /// Fallback outcome if no named outcome wins
     pub fallback_outcome: Option<u32>,
     /// Outcome IDs in this question
+    #[serde(default)]
     pub named_outcomes: Vec<u32>,
     /// Already settled outcome IDs
+    #[serde(default)]
     pub settled_named_outcomes: Vec<u32>,
 }
 
 /// Outcome market metadata from the `outcomeMeta` info endpoint.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutcomeMeta {
+    #[serde(default)]
     pub outcomes: Vec<OutcomeInfo>,
+    #[serde(default)]
     pub questions: Vec<OutcomeQuestion>,
 }
 
@@ -1956,23 +1964,7 @@ pub async fn outcome_meta(
         .await
         .context("info")?;
 
-    let raw: RawOutcomeMeta = resp.json().await?;
-
-    Ok(OutcomeMeta {
-        outcomes: raw.outcomes.into_iter().map(OutcomeInfo::from).collect(),
-        questions: raw
-            .questions
-            .into_iter()
-            .map(|q| OutcomeQuestion {
-                question: q.question,
-                name: q.name,
-                description: q.description,
-                fallback_outcome: q.fallback_outcome,
-                named_outcomes: q.named_outcomes,
-                settled_named_outcomes: q.settled_named_outcomes,
-            })
-            .collect(),
-    })
+    Ok(resp.json().await?)
 }
 
 /// Fetch all outcome markets, returning one [`OutcomeMarket`] per side.
@@ -2007,67 +1999,6 @@ fn outcome_markets(meta: &OutcomeMeta) -> Vec<OutcomeMarket> {
     }
 
     result
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(any(feature = "http", test))]
-struct RawOutcomeMeta {
-    #[serde(default)]
-    outcomes: Vec<RawOutcomeInfo>,
-    #[serde(default)]
-    questions: Vec<RawOutcomeQuestion>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawOutcomeInfo {
-    outcome: u32,
-    name: String,
-    description: String,
-    side_specs: Vec<RawOutcomeSideSpec>,
-    quote_token: Option<String>,
-    venue: Option<String>,
-    #[serde(default, with = "rust_decimal::serde::str_option")]
-    deployer_fee_scale: Option<Decimal>,
-}
-
-impl From<RawOutcomeInfo> for OutcomeInfo {
-    fn from(raw: RawOutcomeInfo) -> Self {
-        Self {
-            outcome: raw.outcome,
-            name: raw.name,
-            description: raw.description,
-            side_specs: raw
-                .side_specs
-                .into_iter()
-                .map(|s| OutcomeSideSpec { name: s.name })
-                .collect(),
-            quote_token: raw.quote_token,
-            venue: raw.venue,
-            deployer_fee_scale: raw.deployer_fee_scale,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawOutcomeSideSpec {
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(any(feature = "http", test))]
-struct RawOutcomeQuestion {
-    question: u32,
-    name: String,
-    description: String,
-    fallback_outcome: Option<u32>,
-    #[serde(default)]
-    named_outcomes: Vec<u32>,
-    #[serde(default)]
-    settled_named_outcomes: Vec<u32>,
 }
 
 /// Generates an EVM transfer address for cross-chain transfers.
@@ -2967,7 +2898,7 @@ mod tests {
                 }
             ]
         }"#;
-        let meta: RawOutcomeMeta = serde_json::from_str(json).unwrap();
+        let meta: OutcomeMeta = serde_json::from_str(json).unwrap();
         assert_eq!(meta.outcomes.len(), 2);
         assert_eq!(meta.outcomes[0].outcome, 1273);
         assert_eq!(meta.outcomes[0].name, "Recurring");
@@ -2986,7 +2917,7 @@ mod tests {
     #[test]
     fn outcome_meta_empty() {
         let json = r#"{"outcomes": [], "questions": []}"#;
-        let meta: RawOutcomeMeta = serde_json::from_str(json).unwrap();
+        let meta: OutcomeMeta = serde_json::from_str(json).unwrap();
         assert!(meta.outcomes.is_empty());
         assert!(meta.questions.is_empty());
     }
