@@ -3996,3 +3996,619 @@ where
         resp.into_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use alloy::{primitives::B128, signers::local::PrivateKeySigner};
+    use either::Either;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+    use crate::hypercore::types::{Cancel, CancelByCloid, Modify};
+
+    const BOOM: &str = "boom";
+    const NOT_JSON: &str = "not json";
+    const REJECTED: &str = r#"{"status":"err","response":"Insufficient margin"}"#;
+    const DEFAULT_OK: &str = r#"{"status":"ok","response":{"type":"default"}}"#;
+    const ORDER_OK: &str = r#"{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":7}}]}}}"#;
+    const CANCEL_OK: &str =
+        r#"{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}"#;
+
+    const HTTP_500: &str = "HTTP 500 Internal Server Error body=boom";
+    const UNEXPECTED_ORDER: &str =
+        "unexpected response type: Ok(Order { statuses: [Resting { oid: 7, cloid: None }] })";
+    const UNEXPECTED_CANCEL: &str = "unexpected response type: Ok(Cancel { statuses: [Success] })";
+
+    /// One request the server received.
+    #[derive(Debug, Clone)]
+    struct Received {
+        path: String,
+        body: serde_json::Value,
+    }
+
+    /// A local HTTP server that answers every request with one fixed reply.
+    struct Server {
+        url: Url,
+        received: Arc<Mutex<Vec<Received>>>,
+    }
+
+    impl Server {
+        async fn start(status: u16, body: &'static str) -> Self {
+            Self::start_delayed(status, body, Duration::ZERO).await
+        }
+
+        /// Reads each request in full, waits `delay`, then replies with `status` and `body`.
+        async fn start_delayed(status: u16, body: &'static str, delay: Duration) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let log = received.clone();
+            tokio::spawn(async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let log = log.clone();
+                    tokio::spawn(async move {
+                        let request = read_request(&mut socket).await;
+                        log.lock().unwrap().push(request);
+                        tokio::time::sleep(delay).await;
+                        let response = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        // The client may have given up already, after a timeout.
+                        let _ = socket.write_all(response.as_bytes()).await;
+                    });
+                }
+            });
+            Self { url, received }
+        }
+
+        fn client(&self) -> Client {
+            Client::new(Chain::Mainnet).with_url(self.url.clone())
+        }
+
+        /// The only request received so far.
+        fn request(&self) -> Received {
+            let received = self.received.lock().unwrap();
+            assert_eq!(received.len(), 1, "requests: {received:?}");
+            received[0].clone()
+        }
+    }
+
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> Received {
+        let mut request = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "client closed before sending the request");
+            request.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&request);
+            let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                continue;
+            };
+            let length: usize = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_, value)| value.trim().parse().unwrap())
+                .unwrap();
+            if body.len() >= length {
+                let path = head.split_whitespace().nth(1).unwrap().to_owned();
+                let body = serde_json::from_str(body).unwrap();
+                return Received { path, body };
+            }
+        }
+    }
+
+    fn signer() -> PrivateKeySigner {
+        PrivateKeySigner::random()
+    }
+
+    fn cloid(byte: u8) -> Cloid {
+        B128::repeat_byte(byte)
+    }
+
+    fn order(cloid: Cloid) -> OrderRequest {
+        OrderRequest {
+            asset: 0,
+            is_buy: true,
+            limit_px: Decimal::ONE,
+            sz: Decimal::ONE,
+            reduce_only: false,
+            order_type: OrderTypePlacement::Limit {
+                tif: TimeInForce::Gtc,
+            },
+            cloid,
+        }
+    }
+
+    fn batch_order() -> BatchOrder {
+        BatchOrder {
+            orders: vec![order(cloid(1)), order(cloid(2))],
+            grouping: OrderGrouping::Na,
+            builder: None,
+        }
+    }
+
+    fn batch_cancel() -> BatchCancel {
+        BatchCancel {
+            cancels: vec![Cancel { asset: 0, oid: 11 }, Cancel { asset: 0, oid: 12 }],
+            fast: false,
+        }
+    }
+
+    fn batch_cancel_cloid() -> BatchCancelCloid {
+        BatchCancelCloid {
+            cancels: vec![CancelByCloid {
+                asset: 0,
+                cloid: cloid(3),
+            }],
+            fast: false,
+        }
+    }
+
+    fn batch_modify() -> BatchModify {
+        BatchModify {
+            modifies: vec![
+                Modify {
+                    oid: Either::Left(21),
+                    order: order(cloid(4)),
+                },
+                Modify {
+                    oid: Either::Right(cloid(5)),
+                    order: order(cloid(5)),
+                },
+            ],
+            always_place: false,
+        }
+    }
+
+    fn usdc() -> SpotToken {
+        token("USDC")
+    }
+
+    fn token(name: &str) -> SpotToken {
+        SpotToken {
+            name: name.into(),
+            index: 0,
+            token_id: cloid(9),
+            evm_contract: None,
+            cross_chain_address: None,
+            sz_decimals: 2,
+            wei_decimals: 8,
+            evm_extra_decimals: 0,
+        }
+    }
+
+    async fn place(server: &Server) -> Result<Vec<OrderResponseStatus>, ActionError<Cloid>> {
+        server
+            .client()
+            .place(&signer(), batch_order(), 1, None, None)
+            .await
+    }
+
+    async fn cancel(server: &Server) -> Result<Vec<OrderResponseStatus>, ActionError<u64>> {
+        server
+            .client()
+            .cancel(&signer(), batch_cancel(), 1, None, None)
+            .await
+    }
+
+    async fn cancel_by_cloid(
+        server: &Server,
+    ) -> Result<Vec<OrderResponseStatus>, ActionError<Cloid>> {
+        server
+            .client()
+            .cancel_by_cloid(&signer(), batch_cancel_cloid(), 1, None, None)
+            .await
+    }
+
+    async fn modify(server: &Server) -> Result<Vec<OrderResponseStatus>, ActionError<OidOrCloid>> {
+        server
+            .client()
+            .modify(&signer(), batch_modify(), 1, None, None)
+            .await
+    }
+
+    async fn multisig_place(
+        server: &Server,
+    ) -> Result<Vec<OrderResponseStatus>, ActionError<Cloid>> {
+        let lead = signer();
+        let other = signer();
+        server
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 1)
+            .signer(&other)
+            .place(batch_order(), None, None)
+            .await
+    }
+
+    fn assert_action(server: &Server, kind: &str) {
+        let request = server.request();
+        assert_eq!(request.path, "/exchange");
+        assert_eq!(request.body["action"]["type"], kind, "{:?}", request.body);
+    }
+
+    #[tokio::test]
+    async fn place_reports_each_response_shape() {
+        let cloids = vec![cloid(1), cloid(2)];
+
+        let server = Server::start(500, BOOM).await;
+        let err = place(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), cloids);
+        assert_action(&server, "order");
+
+        let err = place(&Server::start(200, NOT_JSON).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "body=not json");
+
+        let err = place(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+        assert_eq!(err.ids(), cloids);
+
+        let statuses = place(&Server::start(200, ORDER_OK).await).await.unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Resting { oid: 7, cloid: None }]");
+
+        let err = place(&Server::start(200, CANCEL_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_CANCEL);
+        assert_eq!(err.ids(), cloids);
+    }
+
+    #[tokio::test]
+    async fn cancel_reports_each_response_shape() {
+        let oids = vec![11, 12];
+
+        let server = Server::start(500, BOOM).await;
+        let err = cancel(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), oids);
+        assert_action(&server, "cancel");
+
+        let err = cancel(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+        assert_eq!(err.ids(), oids);
+
+        let statuses = cancel(&Server::start(200, CANCEL_OK).await).await.unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Success]");
+
+        let err = cancel(&Server::start(200, ORDER_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_ORDER);
+        assert_eq!(err.ids(), oids);
+    }
+
+    #[tokio::test]
+    async fn cancel_by_cloid_reports_each_response_shape() {
+        let cloids = vec![cloid(3)];
+
+        let server = Server::start(500, BOOM).await;
+        let err = cancel_by_cloid(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), cloids);
+        assert_action(&server, "cancelByCloid");
+
+        let err = cancel_by_cloid(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+
+        let statuses = cancel_by_cloid(&Server::start(200, CANCEL_OK).await)
+            .await
+            .unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Success]");
+
+        let err = cancel_by_cloid(&Server::start(200, ORDER_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_ORDER);
+        assert_eq!(err.ids(), cloids);
+    }
+
+    #[tokio::test]
+    async fn modify_reports_each_response_shape() {
+        let ids = vec![Either::Left(21), Either::Right(cloid(5))];
+
+        let server = Server::start(500, BOOM).await;
+        let err = modify(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), ids);
+        assert_action(&server, "batchModify");
+
+        let err = modify(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+
+        let statuses = modify(&Server::start(200, ORDER_OK).await).await.unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Resting { oid: 7, cloid: None }]");
+
+        let err = modify(&Server::start(200, CANCEL_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_CANCEL);
+        assert_eq!(err.ids(), ids);
+    }
+
+    #[tokio::test]
+    async fn multisig_place_reports_each_response_shape() {
+        let cloids = vec![cloid(1), cloid(2)];
+
+        let server = Server::start(500, BOOM).await;
+        let err = multisig_place(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), cloids);
+        assert_action(&server, "multiSig");
+        let request = server.request();
+        assert_eq!(request.body["action"]["payload"]["action"]["type"], "order");
+
+        let err = multisig_place(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+
+        let statuses = multisig_place(&Server::start(200, ORDER_OK).await)
+            .await
+            .unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Resting { oid: 7, cloid: None }]");
+
+        let err = multisig_place(&Server::start(200, CANCEL_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_CANCEL);
+        assert_eq!(err.ids(), cloids);
+    }
+
+    #[tokio::test]
+    async fn multisig_send_usdc_signs_with_the_send_time_and_submits_with_the_builder_nonce() {
+        let lead = signer();
+        let send = UsdSend {
+            destination: Address::repeat_byte(8),
+            amount: Decimal::ONE,
+            time: 42,
+        };
+
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 99)
+            .send_usdc(send.clone())
+            .await
+            .unwrap();
+        let request = server.request();
+        assert_eq!(request.path, "/exchange");
+        assert_eq!(request.body["nonce"], 99);
+        assert_eq!(request.body["action"]["type"], "multiSig");
+        let inner = &request.body["action"]["payload"]["action"];
+        assert_eq!(inner["type"], "usdSend");
+        assert_eq!(inner["time"], 42);
+
+        let err = Server::start(500, BOOM)
+            .await
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 99)
+            .send_usdc(send.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), HTTP_500);
+
+        let err = Server::start(200, ORDER_OK)
+            .await
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 99)
+            .send_usdc(send)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "unexpected response: Ok(Order { statuses: [Resting { oid: 7, cloid: None }] })"
+        );
+    }
+
+    #[tokio::test]
+    async fn multisig_approve_agent_submits_one_multisig_request() {
+        let lead = signer();
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 99)
+            .approve_agent(Address::repeat_byte(6), "bot".into())
+            .await
+            .unwrap();
+        let request = server.request();
+        assert_eq!(request.body["nonce"], 99);
+        let inner = &request.body["action"]["payload"]["action"];
+        assert_eq!(inner["type"], "approveAgent");
+        assert_eq!(inner["nonce"], 99);
+        assert_eq!(inner["agentName"], "bot");
+    }
+
+    #[tokio::test]
+    async fn send_reports_http_and_parse_errors() {
+        let req = || {
+            Action::Noop
+                .sign_sync(&signer(), 1, None, None, Chain::Mainnet)
+                .unwrap()
+        };
+
+        let server = Server::start(500, BOOM).await;
+        let err = server.client().send(req()).await.unwrap_err();
+        assert_eq!(err.to_string(), HTTP_500);
+        assert_action(&server, "noop");
+
+        let err = Server::start(200, NOT_JSON)
+            .await
+            .client()
+            .send(req())
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "body=not json");
+        assert!(format!("{err:#}").starts_with("body=not json: "), "{err:#}");
+
+        let resp = Server::start(200, REJECTED)
+            .await
+            .client()
+            .send(req())
+            .await
+            .unwrap();
+        assert!(matches!(resp, Response::Err(ref err) if err == "Insufficient margin"));
+    }
+
+    #[tokio::test]
+    async fn sign_and_send_sync_reports_parse_errors_with_their_cause() {
+        let err = Server::start(200, NOT_JSON)
+            .await
+            .client()
+            .noop(&signer(), 1, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "body=not json");
+        assert!(format!("{err:#}").starts_with("body=not json: "), "{err:#}");
+
+        let err = Server::start(200, REJECTED)
+            .await
+            .client()
+            .noop(&signer(), 1, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Insufficient margin");
+    }
+
+    #[tokio::test]
+    async fn send_info_request_labels_its_errors() {
+        let req = serde_json::json!({ "type": "probe" });
+
+        let server = Server::start(500, BOOM).await;
+        let err = server
+            .client()
+            .send_info_request::<serde_json::Value>("probe", &req)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "[probe] HTTP 500 Internal Server Error body=boom"
+        );
+        let request = server.request();
+        assert_eq!(request.path, "/info");
+        assert_eq!(request.body, req);
+
+        let err = Server::start(200, NOT_JSON)
+            .await
+            .client()
+            .send_info_request::<serde_json::Value>("probe", &req)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "[probe] body=not json");
+        assert!(
+            format!("{err:#}").starts_with("[probe] body=not json: "),
+            "{err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn user_signed_actions_go_through_send() {
+        let server = Server::start(500, BOOM).await;
+        let err = server
+            .client()
+            .link_staking_user(&signer(), Address::repeat_byte(5), false, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), HTTP_500);
+        assert_action(&server, "linkStakingUser");
+
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .approve_agent(&signer(), Address::repeat_byte(6), String::new(), 1)
+            .await
+            .unwrap();
+        assert_action(&server, "approveAgent");
+    }
+
+    #[tokio::test]
+    async fn transfers_between_spot_and_perps_set_the_direction() {
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .transfer_to_spot(&signer(), usdc(), Decimal::ONE, 1)
+            .await
+            .unwrap();
+        let to_spot = server.request().body["action"].clone();
+
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .transfer_to_perps(&signer(), usdc(), Decimal::ONE, 1)
+            .await
+            .unwrap();
+        let to_perps = server.request().body["action"].clone();
+
+        assert_eq!(to_spot["type"], "sendAsset");
+        assert_eq!(to_spot["sourceDex"], to_perps["destinationDex"]);
+        assert_eq!(to_spot["destinationDex"], to_perps["sourceDex"]);
+        assert_eq!(to_spot["destinationDex"], "spot");
+
+        let client = Client::new(Chain::Mainnet);
+        let err = client
+            .transfer_to_spot(&signer(), token("PURR"), Decimal::ONE, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "only USDC is accepted, tried to transfer PURR"
+        );
+        let err = client
+            .transfer_to_perps(&signer(), token("PURR"), Decimal::ONE, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "only USDC is accepted, tried to transfer PURR"
+        );
+    }
+
+    /// `send` overrides the client timeout with 5 seconds; the other paths keep the
+    /// client's own. A 1 second client and a 2 second reply tell them apart.
+    #[tokio::test]
+    async fn send_uses_its_own_timeout_and_the_rest_use_the_clients() {
+        let server = Server::start_delayed(200, DEFAULT_OK, Duration::from_secs(2)).await;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let client = server.client().with_http_client(http);
+
+        let signer = signer();
+        let req = Action::Noop
+            .sign_sync(&signer, 1, None, None, Chain::Mainnet)
+            .unwrap();
+        let (send, noop, info, link) = tokio::join!(
+            client.send(req),
+            client.noop(&signer, 1, None, None),
+            client.send_info_request::<serde_json::Value>("probe", &InfoRequest::ExchangeStatus),
+            client.link_staking_user(&signer, Address::repeat_byte(5), false, 1),
+        );
+
+        send.unwrap().into_default().unwrap();
+        link.unwrap();
+        for err in [noop.unwrap_err(), info.unwrap_err()] {
+            let err = err.downcast::<reqwest::Error>().unwrap();
+            assert!(err.is_timeout(), "{err}");
+        }
+    }
+}
