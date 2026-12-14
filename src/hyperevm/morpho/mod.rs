@@ -63,7 +63,7 @@ use alloy::{
     providers::Provider,
     transports::TransportError,
 };
-use num_traits::{FromPrimitive, One, ToPrimitive};
+use rust_decimal::prelude::{FromPrimitive, One, ToPrimitive};
 
 use crate::hyperevm::{
     DEFAULT_RPC_URL, DynProvider,
