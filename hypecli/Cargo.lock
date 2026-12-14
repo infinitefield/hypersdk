@@ -3737,7 +3737,6 @@ dependencies = [
  "flate2",
  "futures",
  "log",
- "num-traits",
  "reqwest 0.13.5",
  "rmp-serde",
  "rust_decimal",
