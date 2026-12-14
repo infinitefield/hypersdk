@@ -600,7 +600,7 @@ pub enum Subscription {
 /// # }
 /// ```
 #[derive(Clone, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 #[serde(tag = "channel", content = "data")]
 pub enum Incoming {
     /// Confirmation of subscription/unsubscription
@@ -625,7 +625,6 @@ pub enum Incoming {
     /// Order status changes for a user
     OrderUpdates(Vec<OrderUpdate<WsBasicOrder>>),
     /// Fill events for a user
-    #[serde(rename_all = "camelCase")]
     UserFills {
         #[serde(default)]
         is_snapshot: bool,
@@ -655,7 +654,6 @@ pub enum Incoming {
     /// Asset contexts for every spot pair
     SpotAssetCtxs(Vec<WsSpotAssetCtx>),
     /// Historical orders for a user
-    #[serde(rename_all = "camelCase")]
     UserHistoricalOrders {
         #[serde(default)]
         is_snapshot: bool,
@@ -663,14 +661,12 @@ pub enum Incoming {
         order_history: Vec<OrderUpdate<BasicOrder>>,
     },
     /// Clearing house state for a user on a specific dex
-    #[serde(rename_all = "camelCase")]
     ClearinghouseState {
         dex: Option<String>,
         user: Address,
         clearinghouse_state: ClearinghouseState,
     },
     /// Clearing house state for a user on a all dexs
-    #[serde(rename_all = "camelCase")]
     AllDexsClearinghouseState {
         user: Address,
         clearinghouse_states: Vec<(String, ClearinghouseState)>,
@@ -682,7 +678,6 @@ pub enum Incoming {
         orders: Vec<OpenOrder>,
     },
     /// Spot state update
-    #[serde(rename_all = "camelCase")]
     SpotState {
         user: Address,
         spot_state: SpotState,
@@ -695,14 +690,12 @@ pub enum Incoming {
         data: serde_json::Value,
     },
     /// Active TWAP order states
-    #[serde(rename_all = "camelCase")]
     TwapStates {
         dex: Option<String>,
         user: Address,
         states: Vec<(u64, serde_json::Value)>,
     },
     /// Real-time user funding updates
-    #[serde(rename_all = "camelCase")]
     UserFundings {
         #[serde(default)]
         is_snapshot: bool,
@@ -710,7 +703,6 @@ pub enum Incoming {
         fundings: Vec<UserFundingEntry>,
     },
     /// Non-funding ledger updates
-    #[serde(rename_all = "camelCase")]
     UserNonFundingLedgerUpdates {
         #[serde(default)]
         is_snapshot: bool,
@@ -4364,7 +4356,7 @@ pub struct CandleSnapshotRequest {
 ///
 /// Used for querying various types of information from the API.
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 #[serde(tag = "type")]
 #[cfg(feature = "http")]
 pub(super) enum InfoRequest {
@@ -4384,16 +4376,15 @@ pub(super) enum InfoRequest {
     },
     UserFills {
         user: Address,
-        #[serde(rename = "aggregateByTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         aggregate_by_time: Option<bool>,
     },
     UserFillsByTime {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
-        #[serde(rename = "aggregateByTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         aggregate_by_time: Option<bool>,
     },
     OrderStatus {
@@ -4424,14 +4415,12 @@ pub(super) enum InfoRequest {
     },
     FundingHistory {
         coin: String,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
     },
     /// Retrieve details for a vault.
     VaultDetails {
-        #[serde(rename = "vaultAddress")]
         vault_address: Address,
         #[serde(skip_serializing_if = "Option::is_none")]
         user: Option<Address>,
@@ -4484,17 +4473,15 @@ pub(super) enum InfoRequest {
     /// User's funding history.
     UserFunding {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
     },
     /// User's non-funding ledger updates.
     UserNonFundingLedgerUpdates {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
     },
     /// Predicted funding rates for all coins.
@@ -4541,7 +4528,6 @@ pub(super) enum InfoRequest {
     SpotPairDeployAuctionStatus,
     /// Detailed token info by tokenId.
     TokenDetails {
-        #[serde(rename = "tokenId")]
         token_id: String,
     },
     /// Settled outcome market result.
@@ -4593,7 +4579,7 @@ pub(super) enum InfoRequest {
     /// L2 order book snapshot.
     L2Book {
         coin: String,
-        #[serde(rename = "nSigFigs", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         n_sig_figs: Option<u8>,
         #[serde(skip_serializing_if = "Option::is_none")]
         mantissa: Option<u8>,
@@ -4657,19 +4643,17 @@ pub(super) enum InfoRequest {
     /// A user's accrued borrow/lend interest.
     UserBorrowLendInterest {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
     },
     /// A user's TWAP slice fills within a time range.
     UserTwapSliceFillsByTime {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
-        #[serde(rename = "aggregateByTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         aggregate_by_time: Option<bool>,
     },
     /// Pending validator votes on L1 actions.
