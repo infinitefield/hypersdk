@@ -7,6 +7,11 @@
 //! `prehash`, and `recover` methods. Individual action types can be converted to
 //! `Action` using `Into`.
 
+use crate::hypercore::{
+    Chain,
+    api::{Action, ActionRequest, MultiSigAction, MultiSigPayload},
+    types::{CORE_MAINNET_EIP712_DOMAIN, Signature, solidity},
+};
 use alloy::{
     dyn_abi::TypedData,
     primitives::{Address, B256},
@@ -14,14 +19,6 @@ use alloy::{
 };
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use serde::Serialize;
-
-use crate::hypercore::{
-    Chain,
-    api::{Action, MultiSigAction, MultiSigPayload},
-    types::{CORE_MAINNET_EIP712_DOMAIN, Signature, solidity},
-    utils::{get_typed_data, rmp_hash},
-};
 
 /// Computes the EIP-712 signing hash for an Agent struct with the given connection ID.
 ///
@@ -64,34 +61,14 @@ pub fn multisig_lead_msg_sync<S: SignerSync>(
     maybe_vault_address: Option<Address>,
     maybe_expires_after: Option<DateTime<Utc>>,
     chain: Chain,
-) -> Result<crate::hypercore::api::ActionRequest> {
-    let expires_after = maybe_expires_after.map(|after| after.timestamp_millis() as u64);
-    let multsig_hash = rmp_hash(&action, nonce, maybe_vault_address, expires_after)?;
-
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Envelope {
-        hyperliquid_chain: String,
-        multi_sig_action_hash: String,
-        nonce: u64,
-    }
-
-    let envelope = Envelope {
-        hyperliquid_chain: chain.to_string(),
-        multi_sig_action_hash: multsig_hash.to_string(),
+) -> Result<ActionRequest> {
+    Action::MultiSig(action).sign_sync(
+        signer,
         nonce,
-    };
-
-    let typed_data = get_typed_data::<solidity::SendMultiSig>(&envelope, chain, None);
-    let sig = signer.sign_dynamic_typed_data_sync(&typed_data)?.into();
-
-    Ok(crate::hypercore::api::ActionRequest {
-        signature: sig,
-        action: Action::MultiSig(action),
-        nonce,
-        vault_address: maybe_vault_address,
-        expires_after,
-    })
+        maybe_vault_address,
+        maybe_expires_after,
+        chain,
+    )
 }
 
 /// Signs a multisig action for submission to the exchange (asynchronous).
@@ -104,34 +81,16 @@ pub async fn multisig_lead_msg<S: Signer + Send + Sync>(
     maybe_vault_address: Option<Address>,
     maybe_expires_after: Option<DateTime<Utc>>,
     chain: Chain,
-) -> Result<crate::hypercore::api::ActionRequest> {
-    let expires_after = maybe_expires_after.map(|after| after.timestamp_millis() as u64);
-    let multsig_hash = rmp_hash(&action, nonce, maybe_vault_address, expires_after)?;
-
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Envelope {
-        hyperliquid_chain: String,
-        multi_sig_action_hash: String,
-        nonce: u64,
-    }
-
-    let envelope = Envelope {
-        hyperliquid_chain: chain.to_string(),
-        multi_sig_action_hash: multsig_hash.to_string(),
-        nonce,
-    };
-
-    let typed_data = get_typed_data::<solidity::SendMultiSig>(&envelope, chain, None);
-    let sig = signer.sign_dynamic_typed_data(&typed_data).await?.into();
-
-    Ok(crate::hypercore::api::ActionRequest {
-        signature: sig,
-        action: Action::MultiSig(action),
-        nonce,
-        vault_address: maybe_vault_address,
-        expires_after,
-    })
+) -> Result<ActionRequest> {
+    Action::MultiSig(action)
+        .sign(
+            signer,
+            nonce,
+            maybe_vault_address,
+            maybe_expires_after,
+            chain,
+        )
+        .await
 }
 
 /// Collects signatures from all signers for a multisig action, with support for appending pre-existing signatures.
