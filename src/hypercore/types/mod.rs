@@ -4703,51 +4703,19 @@ mod tests {
     }
 
     #[test]
-    fn test_signature_from_str_with_0x_prefix() {
-        let hex_sig = "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1b";
-        let sig: Signature = hex_sig.parse().unwrap();
-
-        assert_eq!(
-            sig.r,
-            U256::from_str_radix(
-                "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-                16
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            sig.s,
-            U256::from_str_radix(
-                "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-                16
-            )
-            .unwrap()
-        );
-        assert_eq!(sig.v, 27);
-    }
-
-    #[test]
-    fn test_signature_from_str_without_0x_prefix() {
+    fn test_signature_from_str_with_and_without_0x_prefix() {
         let hex_sig = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1b";
-        let sig: Signature = hex_sig.parse().unwrap();
-
-        assert_eq!(
-            sig.r,
-            U256::from_str_radix(
-                "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-                16
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            sig.s,
-            U256::from_str_radix(
-                "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-                16
-            )
-            .unwrap()
-        );
-        assert_eq!(sig.v, 27);
+        let half = U256::from_str_radix(
+            "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+            16,
+        )
+        .unwrap();
+        for input in [format!("0x{hex_sig}"), hex_sig.to_string()] {
+            let sig: Signature = input.parse().unwrap();
+            assert_eq!(sig.r, half);
+            assert_eq!(sig.s, half);
+            assert_eq!(sig.v, 27);
+        }
     }
 
     #[test]
@@ -6044,133 +6012,67 @@ mod tests {
         assert_eq!(rel.relationship_type, VaultRelationshipType::Normal);
     }
 
-    #[test]
-    fn trade_deserializes_with_users() {
-        let json = r#"{
+    const TRADE_BUYER: Address =
+        alloy::primitives::address!("0x1111111111111111111111111111111111111111");
+    const TRADE_SELLER: Address =
+        alloy::primitives::address!("0x2222222222222222222222222222222222222222");
+
+    /// A BTC trade on `side` (`"B"` or `"A"`), with or without its `users` pair.
+    fn trade_fixture(side: &str, with_users: bool) -> Trade {
+        let mut json = serde_json::json!({
             "coin": "BTC",
-            "side": "B",
+            "side": side,
             "px": "97000.0",
             "sz": "0.5",
-            "time": 1700000000000,
+            "time": 1700000000000u64,
             "hash": "0xabc123",
             "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let buyer: Address = "0x1111111111111111111111111111111111111111"
-            .parse()
-            .unwrap();
-        let seller: Address = "0x2222222222222222222222222222222222222222"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.users[0], buyer);
-        assert_eq!(trade.users[1], seller);
+        });
+        if with_users {
+            json["users"] = serde_json::json!([
+                "0x1111111111111111111111111111111111111111",
+                "0x2222222222222222222222222222222222222222"
+            ]);
+        }
+        serde_json::from_str(&json.to_string()).unwrap()
+    }
+
+    #[test]
+    fn trade_deserializes_with_users() {
+        let trade = trade_fixture("B", true);
+        assert_eq!(trade.users[0], TRADE_BUYER);
+        assert_eq!(trade.users[1], TRADE_SELLER);
     }
 
     #[test]
     fn trade_deserializes_without_users() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "A",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
+        let trade = trade_fixture("A", false);
         assert_eq!(trade.users, [Address::ZERO, Address::ZERO]);
     }
 
     #[test]
     fn taker_address_returns_buyer_on_bid() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "B",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let buyer: Address = "0x1111111111111111111111111111111111111111"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.taker_address(), buyer);
+        assert_eq!(trade_fixture("B", true).taker_address(), TRADE_BUYER);
     }
 
     #[test]
     fn taker_address_returns_seller_on_ask() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "A",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let seller: Address = "0x2222222222222222222222222222222222222222"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.taker_address(), seller);
+        assert_eq!(trade_fixture("A", true).taker_address(), TRADE_SELLER);
     }
 
     #[test]
     fn taker_address_returns_zero_when_users_absent() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "B",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        assert_eq!(trade.taker_address(), Address::ZERO);
+        assert_eq!(trade_fixture("B", false).taker_address(), Address::ZERO);
     }
 
     #[test]
     fn maker_address_returns_seller_on_bid() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "B",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let seller: Address = "0x2222222222222222222222222222222222222222"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.maker_address(), seller);
+        assert_eq!(trade_fixture("B", true).maker_address(), TRADE_SELLER);
     }
 
     #[test]
     fn maker_address_returns_buyer_on_ask() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "A",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let buyer: Address = "0x1111111111111111111111111111111111111111"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.maker_address(), buyer);
+        assert_eq!(trade_fixture("A", true).maker_address(), TRADE_BUYER);
     }
 
     // ─── OrderGrouping (write priority) ───────────────────────────────────────
