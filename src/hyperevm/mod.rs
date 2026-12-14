@@ -203,8 +203,8 @@ mod tests {
     #[tokio::test]
     async fn test_query() {
         let provider = ProviderBuilder::new().connect_http(DEFAULT_RPC_URL.parse().unwrap());
-        let whype = ERC20::new(UBTC_ADDRESS, provider.clone());
-        let balance = whype.totalSupply().call().await.unwrap();
+        let ubtc = ERC20::new(UBTC_ADDRESS, provider.clone());
+        let balance = ubtc.totalSupply().call().await.unwrap();
         // let balance = utils::format_units(balance, 18).expect("ok");
         assert_eq!(balance, U256::from(21_000_000u128 * 100_000_000u128));
     }
