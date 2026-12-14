@@ -64,12 +64,13 @@ use crate::hypercore::{
         AuthorizeAqav2Role, BorrowLendAction, CDepositAction, CSignerAction, CValidatorAction,
         CWithdrawAction, ConvertToMultiSigUser, CreateVault, FinalizeEvmContract,
         FinalizeEvmContractInput, GossipPriorityBid, Hip3LiquidatorTransferAction,
-        LinkStakingUserAction, ModifyAction, OkResponse, Response, SendToEvmWithDataAction,
-        SignersConfig, SpotUserAction, StakingLinkDisableTradingUserAction, SubAccountModify,
-        SubAccountSpotTransfer, SubAccountTransfer, ToggleSpotDusting, TokenDelegateAction,
-        TopUpIsolatedOnlyMargin, TrailingStop, TwapOrderParams, UpdateIsolatedMargin,
-        UpdateLeverage, UsdClassTransferAction, UserOutcomeAction, UserPortfolioMarginAction,
-        ValidatorL1Stream, VaultDistribute, VaultModify, VaultTransfer, Withdraw3Action,
+        LinkStakingUserAction, ModifyAction, MultiSigAction, OkResponse, Response,
+        SendToEvmWithDataAction, SignersConfig, SpotUserAction,
+        StakingLinkDisableTradingUserAction, SubAccountModify, SubAccountSpotTransfer,
+        SubAccountTransfer, ToggleSpotDusting, TokenDelegateAction, TopUpIsolatedOnlyMargin,
+        TrailingStop, TwapOrderParams, UpdateIsolatedMargin, UpdateLeverage,
+        UsdClassTransferAction, UserOutcomeAction, UserPortfolioMarginAction, ValidatorL1Stream,
+        VaultDistribute, VaultModify, VaultTransfer, Withdraw3Action,
     },
     deploy::{ActivateOutcomeDeployer, OutcomeDeploy, PerpDeployAction, SpotDeployAction},
     mainnet_url, testnet_url,
@@ -3607,18 +3608,14 @@ where
         let cloids: Vec<_> = batch.orders.iter().map(|req| req.cloid).collect();
 
         let resp = async {
-            let action = multisig_collect_signatures_with_context(
-                self.lead.address(),
-                self.multi_sig_user,
-                self.signers.iter().copied(),
-                self.signatures.iter().copied(),
-                Action::Order(batch),
-                self.nonce,
-                vault_address,
-                expires_after,
-                self.client.chain,
-            )
-            .await?;
+            let action = self
+                .collect(
+                    Action::Order(batch),
+                    self.nonce,
+                    vault_address,
+                    expires_after,
+                )
+                .await?;
             self.client
                 .sign_and_send(self.lead, action, self.nonce, vault_address, expires_after)
                 .await
@@ -3688,23 +3685,8 @@ where
     /// - Amount is in USDC (6 decimals on-chain, but use regular decimal representation)
     pub async fn send_usdc(&self, send: UsdSend) -> Result<()> {
         let nonce = send.time;
-        let action = multisig_collect_signatures(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            send.into_action(self.client.chain()).into(),
-            nonce,
-            self.client.chain,
-        )
-        .await?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
-
-        resp.into_default()
+        self.submit(send.into_action(self.client.chain).into(), nonce)
+            .await
     }
 
     /// Send assets from the multisig account.
@@ -3780,23 +3762,8 @@ where
     /// - Nonce should be unique for each transaction (typically current timestamp in ms)
     pub async fn send_asset(&self, send: SendAsset) -> Result<()> {
         let nonce = send.nonce;
-        let action = multisig_collect_signatures(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            send.into_action(self.client.chain()).into(),
-            nonce,
-            self.client.chain,
-        )
-        .await?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
-
-        resp.into_default()
+        self.submit(send.into_action(self.client.chain).into(), nonce)
+            .await
     }
 
     /// Approve a new agent for the multisig account.
@@ -3836,23 +3803,8 @@ where
             nonce: self.nonce,
         };
 
-        let action = multisig_collect_signatures(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            Action::ApproveAgent(approve_agent),
-            self.nonce,
-            self.client.chain,
-        )
-        .await?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
-
-        resp.into_default()
+        self.submit(Action::ApproveAgent(approve_agent), self.nonce)
+            .await
     }
 
     /// Approve the maximum fee rate a builder can charge for routed orders.
@@ -3867,23 +3819,8 @@ where
             nonce: self.nonce,
         };
 
-        let action = multisig_collect_signatures(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            Action::ApproveBuilderFee(approve_builder_fee),
-            self.nonce,
-            self.client.chain,
-        )
-        .await?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
-
-        resp.into_default()
+        self.submit(Action::ApproveBuilderFee(approve_builder_fee), self.nonce)
+            .await
     }
 
     /// Convert multisig account back to normal user.
@@ -3915,23 +3852,40 @@ where
             nonce: self.nonce,
         };
 
-        let action = multisig_collect_signatures(
+        self.submit(Action::ConvertToMultiSigUser(convert), self.nonce)
+            .await
+    }
+
+    /// Collects every signer's signature over `action`, signed with `nonce`.
+    async fn collect(
+        &self,
+        action: Action,
+        nonce: u64,
+        vault_address: Option<Address>,
+        expires_after: Option<DateTime<Utc>>,
+    ) -> Result<MultiSigAction> {
+        multisig_collect_signatures_with_context(
             self.lead.address(),
             self.multi_sig_user,
             self.signers.iter().copied(),
             self.signatures.iter().copied(),
-            Action::ConvertToMultiSigUser(convert),
-            self.nonce,
+            action,
+            nonce,
+            vault_address,
+            expires_after,
             self.client.chain,
         )
-        .await?;
+        .await
+    }
 
-        let resp = self
-            .client
+    /// Collects signatures over `action` with `nonce`, then has the lead submit it with the
+    /// builder's own nonce and expects the default reply.
+    async fn submit(&self, action: Action, nonce: u64) -> Result<()> {
+        let action = self.collect(action, nonce, None, None).await?;
+        self.client
             .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
-
-        resp.into_default()
+            .await?
+            .into_default()
     }
 }
 
