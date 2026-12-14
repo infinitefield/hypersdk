@@ -70,10 +70,7 @@
 pub mod contracts;
 pub mod prjx;
 
-use std::{
-    collections::{HashMap, hash_map::Entry},
-    hash::{DefaultHasher, Hash},
-};
+use std::collections::{HashMap, hash_map::Entry};
 
 use alloy::{
     primitives::{U160, U256, U512, aliases::U24},
@@ -461,7 +458,7 @@ where
             pool_address: Address,
         }
 
-        let mut pools: HashMap<u64, PositionData> = HashMap::default();
+        let mut pools: HashMap<(Address, Address, U24), PositionData> = HashMap::default();
 
         for i in 0..count {
             let token_id: U256 = npm
@@ -474,15 +471,8 @@ where
                 continue;
             }
 
-            use std::hash::Hasher;
-            let mut hasher = DefaultHasher::default();
-            pos.token0.hash(&mut hasher);
-            pos.token1.hash(&mut hasher);
-            pos.fee.hash(&mut hasher);
-
-            let prehash = hasher.finish();
-            let entry = pools.entry(prehash);
-            if let Entry::Vacant(entry) = entry {
+            let key = (pos.token0, pos.token1, pos.fee);
+            if let Entry::Vacant(entry) = pools.entry(key) {
                 let token0_client = ERC20::new(pos.token0, self.provider.clone());
                 let token1_client = ERC20::new(pos.token1, self.provider.clone());
 
@@ -509,7 +499,7 @@ where
                 decimals0,
                 decimals1,
                 pool_address,
-            } = pools[&prehash];
+            } = pools[&key];
 
             let params = CollectParams {
                 tokenId: token_id,
