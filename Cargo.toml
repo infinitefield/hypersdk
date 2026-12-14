@@ -239,7 +239,7 @@ hyperevm = [
   "alloy/rpc",
   "alloy/rpc-types",
 ]
-morpho = ["hyperevm", "dep:num-traits"]
+morpho = ["hyperevm"]
 uniswap = ["hyperevm"]
 
 ## Runtime dependencies
@@ -265,7 +265,6 @@ tokio-util = { version = "0.7.20", optional = true, default-features = false, fe
 url = { version = "2.5.9", optional = true }
 yawc = { version = "0.5.0", optional = true, features = ["simd"] }
 chrono = { version = "0.4.45", features = ["now"] }
-num-traits = { version = "0.2.19", optional = true }
 
 ## Development and test dependencies
 [dev-dependencies]
