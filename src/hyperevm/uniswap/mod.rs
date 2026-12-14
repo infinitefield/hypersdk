@@ -445,7 +445,6 @@ where
     /// TODO: make it composable so a user could query a specific block, ...
     pub async fn positions(&self, target_address: Address) -> Result<Vec<Position>> {
         let npm = self.non_fungible_position_manager();
-        let factory = self.factory();
 
         let position_count: U256 = npm.balanceOf(target_address).call().await?;
         let count = position_count.to::<usize>();
@@ -473,16 +472,8 @@ where
 
             let key = (pos.token0, pos.token1, pos.fee);
             if let Entry::Vacant(entry) = pools.entry(key) {
-                let token0_client = ERC20::new(pos.token0, self.provider.clone());
-                let token1_client = ERC20::new(pos.token1, self.provider.clone());
-
                 let (decimals0, decimals1, pool_address) = self
-                    .provider
-                    .multicall()
-                    .add(token0_client.decimals())
-                    .add(token1_client.decimals())
-                    .add(factory.getPool(pos.token0, pos.token1, pos.fee))
-                    .aggregate()
+                    .decimals_and_pool(pos.token0, pos.token1, pos.fee)
                     .await?;
                 entry.insert(PositionData {
                     decimals0,
@@ -601,30 +592,11 @@ where
         token1: Address,
         fee: u32,
     ) -> Result<Decimal> {
-        let factory = self.factory();
-
-        let token0_client = ERC20::new(token0, self.provider.clone());
-        let token1_client = ERC20::new(token1, self.provider.clone());
-
-        // get the pool address and the decimals of each token
         let (decimals0, decimals1, pool_address) = self
-            .provider
-            .multicall()
-            .add(token0_client.decimals())
-            .add(token1_client.decimals())
-            .add(factory.getPool(token0, token1, U24::from(fee)))
-            .aggregate()
+            .decimals_and_pool(token0, token1, U24::from(fee))
             .await?;
-
-        let pool = self.pool(pool_address);
-        let slot0 = pool.slot0().call().await?;
-
-        price_from_sqrt_x96(
-            slot0.sqrtPriceX96,
-            u32::from(decimals0),
-            u32::from(decimals1),
-        )
-        .context("pool price exceeds Decimal::MAX")
+        self.price_at(&self.pool(pool_address), decimals0, decimals1)
+            .await
     }
 
     /// Get the pool's price in a Decimal approximation.
@@ -650,9 +622,37 @@ where
             .aggregate()
             .await?;
 
-        let pool = self.pool(pool_address);
-        let slot0 = pool.slot0().call().await?;
+        self.price_at(&pool, decimals0, decimals1).await
+    }
 
+    /// Reads both tokens' decimals and the factory's pool for them in one multicall.
+    async fn decimals_and_pool(
+        &self,
+        token0: Address,
+        token1: Address,
+        fee: U24,
+    ) -> Result<(u8, u8, Address)> {
+        let token0_client = ERC20::new(token0, self.provider.clone());
+        let token1_client = ERC20::new(token1, self.provider.clone());
+        let res = self
+            .provider
+            .multicall()
+            .add(token0_client.decimals())
+            .add(token1_client.decimals())
+            .add(self.factory().getPool(token0, token1, fee))
+            .aggregate()
+            .await?;
+        Ok(res)
+    }
+
+    /// Reads the pool's slot0 and converts its sqrt price into a decimal price.
+    async fn price_at(
+        &self,
+        pool: &IUniswapV3PoolInstance<P>,
+        decimals0: u8,
+        decimals1: u8,
+    ) -> Result<Decimal> {
+        let slot0 = pool.slot0().call().await?;
         price_from_sqrt_x96(
             slot0.sqrtPriceX96,
             u32::from(decimals0),
