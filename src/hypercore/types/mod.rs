@@ -89,7 +89,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error, ser::Se
 use serde_json::Value;
 use serde_with::{DisplayFromStr, serde_as};
 
-use crate::hypercore::{Chain, Cloid, OidOrCloid, SpotToken};
+use crate::hypercore::{Cloid, OidOrCloid, SpotToken};
 
 pub mod api;
 pub mod deploy;
@@ -102,7 +102,6 @@ pub use api::{
     Response, TokenDelegateAction, TrailingStop, TrailingStopRetracement, TwapOrderParams,
     UsdClassTransferAction, UserDexAbstractionAction, UserSetAbstractionAction, Withdraw3Action,
 };
-use api::{AgentSendAssetAction, SendAssetAction, SpotSendAction, UsdSendAction};
 
 fn decimal_from_json_value(value: &serde_json::Value) -> Result<Decimal, String> {
     match value {
@@ -2261,45 +2260,6 @@ pub struct UsdSend {
     pub time: u64,
 }
 
-impl UsdSend {
-    /// Converts this into a signable `UsdSendAction`.
-    ///
-    /// The signature chain ID is taken from `chain` (see [`Chain::arbitrum_id`]).
-    ///
-    /// # Parameters
-    ///
-    /// - `chain`: Whether this is mainnet or testnet
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use hypersdk::hypercore::{Chain, types::UsdSend};
-    /// use rust_decimal::dec;
-    ///
-    /// # fn main() -> anyhow::Result<()> {
-    /// let send = UsdSend {
-    ///     destination: "0x0000000000000000000000000000000000000001".parse()?,
-    ///     amount: dec!(100),
-    ///     time: chrono::Utc::now().timestamp_millis() as u64,
-    /// };
-    ///
-    /// let action = send.into_action(Chain::Mainnet);
-    /// assert_eq!(action.signature_chain_id, "0xa4b1");
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn into_action(self, chain: Chain) -> UsdSendAction {
-        UsdSendAction {
-            signature_chain_id: chain.arbitrum_id().to_owned(),
-            hyperliquid_chain: chain,
-            destination: self.destination,
-            amount: self.amount,
-            time: self.time,
-        }
-    }
-}
-
 /// Send spot tokens (inner data).
 ///
 /// This is the core data structure for a spot token transfer. To create a signable action,
@@ -2316,52 +2276,6 @@ pub struct SpotSend {
     pub amount: Decimal,
     /// Current time, should match the nonce
     pub time: u64,
-}
-
-impl SpotSend {
-    /// Converts this into a signable `SpotSendAction`.
-    ///
-    /// The signature chain ID is taken from `chain` (see [`Chain::arbitrum_id`]).
-    ///
-    /// # Parameters
-    ///
-    /// - `chain`: Whether this is mainnet or testnet
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use hypersdk::hypercore::{Chain, SpotToken, types::{SendToken, SpotSend}};
-    /// use rust_decimal::dec;
-    ///
-    /// # fn main() -> anyhow::Result<()> {
-    /// # let purr_token = SpotToken {
-    /// #     name: "PURR".into(), index: 1, token_id: Default::default(),
-    /// #     evm_contract: None, cross_chain_address: None,
-    /// #     sz_decimals: 0, wei_decimals: 5, evm_extra_decimals: 13,
-    /// # };
-    /// let send = SpotSend {
-    ///     destination: "0x0000000000000000000000000000000000000001".parse()?,
-    ///     token: SendToken(purr_token),
-    ///     amount: dec!(1000),
-    ///     time: chrono::Utc::now().timestamp_millis() as u64,
-    /// };
-    ///
-    /// let action = send.into_action(Chain::Mainnet);
-    /// assert_eq!(action.signature_chain_id, "0xa4b1");
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn into_action(self, chain: Chain) -> SpotSendAction {
-        SpotSendAction {
-            signature_chain_id: chain.arbitrum_id().to_owned(),
-            hyperliquid_chain: chain,
-            destination: self.destination,
-            token: self.token.to_string(),
-            amount: self.amount,
-            time: self.time,
-        }
-    }
 }
 
 /// Asset target for transfers.
@@ -2418,61 +2332,6 @@ pub struct SendAsset {
     pub nonce: u64,
 }
 
-impl SendAsset {
-    /// Converts this into a signable `SendAssetAction`.
-    ///
-    /// The signature chain ID is taken from `chain` (see [`Chain::arbitrum_id`]).
-    ///
-    /// # Parameters
-    ///
-    /// - `chain`: Whether this is mainnet or testnet
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use hypersdk::hypercore::{
-    ///     Chain, SpotToken,
-    ///     types::{AssetTarget, SendAsset, SendToken},
-    /// };
-    /// use rust_decimal::dec;
-    ///
-    /// # fn main() -> anyhow::Result<()> {
-    /// # let token = SpotToken {
-    /// #     name: "PURR".into(), index: 1, token_id: Default::default(),
-    /// #     evm_contract: None, cross_chain_address: None,
-    /// #     sz_decimals: 0, wei_decimals: 5, evm_extra_decimals: 13,
-    /// # };
-    /// let send = SendAsset {
-    ///     destination: "0x0000000000000000000000000000000000000001".parse()?,
-    ///     source_dex: AssetTarget::Perp,
-    ///     destination_dex: AssetTarget::Spot,
-    ///     token: SendToken(token),
-    ///     amount: dec!(500),
-    ///     from_sub_account: String::new(),
-    ///     nonce: 12345,
-    /// };
-    ///
-    /// let action = send.into_action(Chain::Mainnet);
-    /// assert_eq!(action.signature_chain_id, "0xa4b1");
-    /// # Ok(())
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn into_action(self, chain: Chain) -> SendAssetAction {
-        SendAssetAction {
-            signature_chain_id: chain.arbitrum_id().to_owned(),
-            hyperliquid_chain: chain,
-            destination: self.destination,
-            source_dex: self.source_dex.to_string(),
-            destination_dex: self.destination_dex.to_string(),
-            token: self.token.to_string(),
-            amount: self.amount,
-            from_sub_account: self.from_sub_account,
-            nonce: self.nonce,
-        }
-    }
-}
-
 /// Agent-signed variant of [`SendAsset`] (inner data).
 ///
 /// Similar to [`SendAsset`] but signed by an agent (API wallet) using L1-action
@@ -2500,22 +2359,6 @@ pub struct AgentSendAsset {
     pub from_sub_account: String,
     /// Request nonce (timestamp in ms); must match the outer request nonce.
     pub nonce: u64,
-}
-
-impl AgentSendAsset {
-    /// Converts this into a signable [`AgentSendAssetAction`].
-    #[must_use]
-    pub fn into_action(self) -> AgentSendAssetAction {
-        AgentSendAssetAction {
-            destination: self.destination,
-            source_dex: self.source_dex.to_string(),
-            destination_dex: self.destination_dex.to_string(),
-            token: self.token.to_string(),
-            amount: self.amount,
-            from_sub_account: self.from_sub_account,
-            nonce: self.nonce,
-        }
-    }
 }
 
 /// Response to an order insertion.
