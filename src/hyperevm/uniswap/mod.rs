@@ -766,7 +766,13 @@ mod range_tests {
 
     #[test]
     fn position_range_is_half_open() {
-        for (tick, expected) in [(-11, false), (-10, true), (0, true), (10, false), (11, false)] {
+        for (tick, expected) in [
+            (-11, false),
+            (-10, true),
+            (0, true),
+            (10, false),
+            (11, false),
+        ] {
             assert_eq!(tick_in_range(tick, -10, 10), expected, "tick {tick}");
         }
     }
