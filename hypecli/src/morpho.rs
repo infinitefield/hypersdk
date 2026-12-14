@@ -12,6 +12,21 @@ use hypersdk::{
 };
 use rust_decimal::{MathematicalOps, prelude::FromPrimitive};
 
+/// The Morpho contract and the HyperEVM endpoint to query it through.
+#[derive(Args)]
+pub struct MorphoArgs {
+    /// Morpho's contract address.
+    #[arg(
+        short,
+        long,
+        default_value = "0x68e37dE8d93d3496ae143F2E900490f6280C57cD"
+    )]
+    pub contract: Address,
+    /// RPC endpoint URL for HyperEVM.
+    #[arg(short, long, default_value = "https://rpc.hyperliquid.xyz/evm")]
+    pub rpc_url: String,
+}
+
 /// Command to query a user's position in a Morpho lending market.
 ///
 /// Queries the Morpho protocol on HyperEVM to retrieve a user's position data,
@@ -38,16 +53,8 @@ use rust_decimal::{MathematicalOps, prelude::FromPrimitive};
 /// - `--rpc-url`: Custom RPC endpoint (default: Hyperliquid mainnet)
 #[derive(Args)]
 pub struct MorphoPositionCmd {
-    /// Morpho's contract address.
-    #[arg(
-        short,
-        long,
-        default_value = "0x68e37dE8d93d3496ae143F2E900490f6280C57cD"
-    )]
-    pub contract: Address,
-    /// RPC endpoint URL for HyperEVM.
-    #[arg(short, long, default_value = "https://rpc.hyperliquid.xyz/evm")]
-    pub rpc_url: String,
+    #[command(flatten)]
+    pub target: MorphoArgs,
     /// Morpho market ID to query.
     #[arg(short, long)]
     pub market: morpho::MarketId,
@@ -58,9 +65,9 @@ pub struct MorphoPositionCmd {
 
 impl MorphoPositionCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        let provider = hyperevm::mainnet_with_url(&self.rpc_url).await?;
+        let provider = hyperevm::mainnet_with_url(&self.target.rpc_url).await?;
         let client = hyperevm::morpho::Client::new(provider);
-        let morpho = client.instance(self.contract);
+        let morpho = client.instance(self.target.contract);
         let position = morpho.position(self.market, self.user).call().await?;
 
         let mut writer = tabwriter::TabWriter::new(stdout());
@@ -103,16 +110,8 @@ impl MorphoPositionCmd {
 /// - `--rpc-url`: Custom RPC endpoint (default: Hyperliquid mainnet)
 #[derive(Args)]
 pub struct MorphoApyCmd {
-    /// Morpho's contract address.
-    #[arg(
-        short,
-        long,
-        default_value = "0x68e37dE8d93d3496ae143F2E900490f6280C57cD"
-    )]
-    pub contract: Address,
-    /// RPC endpoint URL for HyperEVM.
-    #[arg(short, long, default_value = "https://rpc.hyperliquid.xyz/evm")]
-    pub rpc_url: String,
+    #[command(flatten)]
+    pub target: MorphoArgs,
     /// Morpho market ID to query.
     #[arg(short, long)]
     pub market: morpho::MarketId,
@@ -120,15 +119,15 @@ pub struct MorphoApyCmd {
 
 impl MorphoApyCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        let provider = hyperevm::mainnet_with_url(&self.rpc_url).await?;
+        let provider = hyperevm::mainnet_with_url(&self.target.rpc_url).await?;
         let client = hyperevm::morpho::Client::new(provider);
         let apy = client
-            .apy::<Decimal, _>(self.contract, self.market, |e| e.exp())
+            .apy::<Decimal, _>(self.target.contract, self.market, |e| e.exp())
             .await?;
 
         let mut writer = tabwriter::TabWriter::new(stdout());
 
-        // Convert U256 to f64 for display (scaled by 1e18)
+        // APYs are fractions; show them as percentages
         let borrow_percent = apy.borrow * Decimal::ONE_HUNDRED;
         let supply_percent = apy.supply * Decimal::ONE_HUNDRED;
 
@@ -188,7 +187,7 @@ impl MorphoVaultApyCmd {
 
         let convert = |n: U256| Decimal::from_u128(n.to::<u128>()).unwrap();
 
-        // Calculate APY using U256 throughout, only convert to f64 for display
+        // Convert U256 values to Decimal; the fee is scaled by 1e18
         let net_apy = apy_data.apy(convert);
         let fee_percent = convert(apy_data.fee) / dec!(1e18) * Decimal::ONE_HUNDRED;
         let net_apy_percent = net_apy * Decimal::ONE_HUNDRED;
