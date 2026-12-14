@@ -1638,7 +1638,7 @@ impl Hash for OutcomeQuestion {
 ///
 /// Use [`std::str::FromStr::from_str`] to parse an [`OutcomeInfo::description`].
 /// Non-recurring outcomes (free-text descriptions) will return `None`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RecurringEvent {
     /// The event class (e.g., "priceBinary")
     pub class: String,
@@ -1650,31 +1650,6 @@ pub struct RecurringEvent {
     pub target_price: Decimal,
     /// Recurrence period (e.g., "1d", "15m")
     pub period: String,
-}
-
-impl PartialEq for RecurringEvent {
-    fn eq(&self, other: &Self) -> bool {
-        self.class == other.class
-            && self.underlying == other.underlying
-            && self.expiry == other.expiry
-            && self.target_price == other.target_price
-            && self.period == other.period
-    }
-}
-
-impl Eq for RecurringEvent {}
-
-impl Hash for RecurringEvent {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // Decimal does not implement Hash, so we hash its normalized string
-        // representation. `normalized()` ensures trailing zeros are stripped
-        // so that equal decimals always produce the same hash.
-        self.class.hash(state);
-        self.underlying.hash(state);
-        self.expiry.hash(state);
-        self.target_price.normalize().to_string().hash(state);
-        self.period.hash(state);
-    }
 }
 
 impl std::str::FromStr for RecurringEvent {
@@ -2498,6 +2473,28 @@ mod tests {
         assert!(meta.questions[0].settled_named_outcomes.is_empty());
         assert_eq!(meta.questions[0].fallback_outcome, Some(13));
         assert_eq!(meta.questions[0].named_outcomes, vec![10, 11, 12]);
+    }
+
+    #[test]
+    fn recurring_events_with_equal_target_prices_are_one_key() {
+        let event = |price: &str| -> RecurringEvent {
+            format!(
+                "class:priceBinary|underlying:BTC|expiry:20260428-0300|targetPrice:{price}|period:1d"
+            )
+            .parse()
+            .unwrap()
+        };
+        assert_eq!(event("79133"), event("79133.00"));
+        assert_ne!(event("79133"), event("79133.5"));
+
+        let events: std::collections::HashSet<RecurringEvent> = [
+            event("79133"),
+            event("79133.00"),
+            event("79133.0"),
+            event("79133.5"),
+        ]
+        .into();
+        assert_eq!(events.len(), 2);
     }
 
     #[test]
