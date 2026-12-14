@@ -83,7 +83,7 @@ use anyhow::{Context, Result};
 use rust_decimal::{Decimal, MathematicalOps, dec, prelude::ToPrimitive};
 
 use crate::hyperevm::{
-    Address, DynProvider, ERC20, Provider,
+    Address, DEFAULT_RPC_URL, DynProvider, ERC20, Provider,
     uniswap::contracts::{
         INonfungiblePositionManager::{self, CollectParams, INonfungiblePositionManagerInstance},
         IQuoterV2::{self, IQuoterV2Instance},
@@ -388,8 +388,7 @@ where
 impl Client<DynProvider> {
     /// Creates a client for mainnet.
     pub async fn mainnet(contracts: Contracts) -> Result<Self, TransportError> {
-        let provider = DynProvider::new(super::mainnet().await?);
-        Ok(Self::new(provider, contracts))
+        Self::mainnet_with_url(DEFAULT_RPC_URL, contracts).await
     }
 
     /// Creates a client for mainnet.

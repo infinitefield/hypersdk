@@ -66,7 +66,7 @@ use alloy::{
 use num_traits::{FromPrimitive, One, ToPrimitive};
 
 use crate::hyperevm::{
-    DynProvider,
+    DEFAULT_RPC_URL, DynProvider,
     morpho::contracts::{
         IIrm,
         IMetaMorpho::{self, IMetaMorphoInstance},
@@ -272,8 +272,7 @@ impl Client<DynProvider> {
     /// # }
     /// ```
     pub async fn mainnet() -> Result<Self, TransportError> {
-        let provider = DynProvider::new(super::mainnet().await?);
-        Ok(Self::new(provider))
+        Self::mainnet_with_url(DEFAULT_RPC_URL).await
     }
 
     /// Creates a client with a custom RPC URL.
@@ -443,8 +442,7 @@ where
 impl MetaClient<DynProvider> {
     /// Creates a client for mainnet.
     pub async fn mainnet() -> Result<Self, TransportError> {
-        let provider = DynProvider::new(super::mainnet().await?);
-        Ok(Self::new(provider))
+        Self::mainnet_with_url(DEFAULT_RPC_URL).await
     }
 
     /// Creates a client for mainnet.
