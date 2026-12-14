@@ -3,10 +3,7 @@
 //! Supports sending assets, USD transfers, and spot transfers through a multisig wallet
 //! using P2P peer coordination via iroh.
 
-use std::{
-    io::{Write, stdout},
-    time::Duration,
-};
+use std::io::{Write, stdout};
 
 use alloy::signers::Signer;
 use clap::{Args, Subcommand};
@@ -18,7 +15,7 @@ use hypersdk::{
         api::{self, Action, ConvertToMultiSigUser, SignersConfig},
     },
 };
-use indicatif::{ProgressBar, ProgressStyle};
+use iroh::SecretKey;
 use iroh_tickets::endpoint::EndpointTicket;
 use tokio::io::{AsyncReadExt, stdin};
 use tokio_util::codec::{FramedRead, FramedWrite};
@@ -30,7 +27,7 @@ use crate::{
 
 pub(crate) mod session;
 
-use session::{CONNECTING_STRINGS, execute_multisig_action, proto, validate_proposal};
+use session::{connecting_spinner, execute_multisig_action, proto, validate_proposal};
 
 /// Multi-sig commands regardless of your location.
 ///
@@ -79,10 +76,10 @@ pub struct MultiSigSendAsset {
     pub amount: Decimal,
     /// Source DEX. Can be "spot" or a dex name.
     #[arg(long)]
-    pub source: Option<String>,
+    pub source: Option<AssetTarget>,
     /// Destination DEX. Can be "spot" or a dex name.
     #[arg(long)]
-    pub dest: Option<String>,
+    pub dest: Option<AssetTarget>,
     /// Sign and submit using only local signers, without starting P2P gossip.
     #[arg(long)]
     pub local: bool,
@@ -137,7 +134,23 @@ pub struct ToNormalUserCmd {
 
 impl ToNormalUserCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        convert_to_normal_user(self).await
+        let announce = format!(
+            "Converting multisig account {} to normal user",
+            self.multi_sig_addr
+        );
+        // Empty to convert to normal user
+        let signers = SignersConfig {
+            authorized_users: vec![],
+            threshold: 0,
+        };
+        convert_multisig(
+            &self.common,
+            self.multi_sig_addr,
+            self.local,
+            signers,
+            Some(announce),
+        )
+        .await
     }
 }
 
@@ -167,7 +180,11 @@ pub struct UpdateMultiSigCmd {
 
 impl UpdateMultiSigCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        update(self).await
+        let signers = SignersConfig {
+            authorized_users: self.authorized_user,
+            threshold: self.threshold,
+        };
+        convert_multisig(&self.common, self.multi_sig_addr, self.local, signers, None).await
     }
 }
 
@@ -182,101 +199,53 @@ impl From<MultiSigSendAsset> for crate::send::SendCmd {
             token: cmd.token,
             amount: cmd.amount,
             destination: Some(cmd.to),
-            from: cmd
-                .source
-                .as_deref()
-                .unwrap_or("perp")
-                .parse()
-                .unwrap_or(AssetTarget::Perp),
-            to: cmd
-                .dest
-                .as_deref()
-                .unwrap_or("perp")
-                .parse()
-                .unwrap_or(AssetTarget::Perp),
+            from: cmd.source.unwrap_or(AssetTarget::Perp),
+            to: cmd.dest.unwrap_or(AssetTarget::Perp),
             from_subaccount: None,
         }
     }
 }
 
-async fn update(cmd: UpdateMultiSigCmd) -> anyhow::Result<()> {
-    let hl = HttpClient::new(cmd.chain);
+/// Replace the multisig's signer set; an empty set converts it to a normal user.
+async fn convert_multisig(
+    common: &SignerArgs,
+    multi_sig_addr: Address,
+    local: bool,
+    signers_config: SignersConfig,
+    announce: Option<String>,
+) -> anyhow::Result<()> {
+    let hl = HttpClient::new(common.chain);
     let multisig_config = hl
-        .multi_sig_config(cmd.multi_sig_addr)
+        .multi_sig_config(multi_sig_addr)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("{} is not a multisig account", cmd.multi_sig_addr))?;
-    let signers = find_signers(&cmd.common, &multisig_config.authorized_users).await?;
+        .ok_or_else(|| anyhow::anyhow!("{multi_sig_addr} is not a multisig account"))?;
+    let signers = find_signers(common, &multisig_config.authorized_users).await?;
 
     for s in &signers {
         println!("Using signer {}", s.address());
     }
+    if let Some(announce) = announce {
+        println!("{announce}");
+    }
 
     let nonce = NonceHandler::default().next();
 
-    let signature_chain_id = hl.chain().arbitrum_id().to_owned();
     let action = Action::from(ConvertToMultiSigUser {
-        signature_chain_id,
+        signature_chain_id: hl.chain().arbitrum_id().to_owned(),
         hyperliquid_chain: hl.chain(),
-        signers: SignersConfig {
-            authorized_users: cmd.authorized_user,
-            threshold: cmd.threshold,
-        },
+        signers: signers_config,
         nonce,
     });
 
     let response = execute_multisig_action(
-        cmd.multi_sig_addr,
+        multi_sig_addr,
         hl,
         signers,
         action,
         nonce,
         &multisig_config,
-        cmd.local,
-        &cmd.common.trezor,
-    )
-    .await?;
-    api::Response::Ok(response).into_default()?;
-    println!("Success");
-    Ok(())
-}
-
-async fn convert_to_normal_user(cmd: ToNormalUserCmd) -> anyhow::Result<()> {
-    let hl = HttpClient::new(cmd.chain);
-    let multisig_config = hl
-        .multi_sig_config(cmd.multi_sig_addr)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("{} is not a multisig account", cmd.multi_sig_addr))?;
-    let signers = find_signers(&cmd.common, &multisig_config.authorized_users).await?;
-
-    for s in &signers {
-        println!("Using signer {}", s.address());
-    }
-    println!(
-        "Converting multisig account {} to normal user",
-        cmd.multi_sig_addr
-    );
-
-    let nonce = NonceHandler::default().next();
-
-    let action = Action::ConvertToMultiSigUser(ConvertToMultiSigUser {
-        signature_chain_id: cmd.chain.arbitrum_id().to_owned(),
-        hyperliquid_chain: cmd.chain,
-        signers: hypersdk::hypercore::api::SignersConfig {
-            authorized_users: vec![], // Empty to convert to normal user
-            threshold: 0,
-        },
-        nonce,
-    });
-
-    let response = execute_multisig_action(
-        cmd.multi_sig_addr,
-        hl,
-        signers,
-        action,
-        nonce,
-        &multisig_config,
-        cmd.local,
-        &cmd.common.trezor,
+        local,
+        &common.trezor,
     )
     .await?;
     api::Response::Ok(response).into_default()?;
@@ -290,19 +259,13 @@ async fn sign(cmd: MultiSigSign) -> anyhow::Result<()> {
         .await?
         .ok_or_else(|| anyhow::anyhow!("{} is not a multisig account", cmd.multi_sig_addr))?;
     let signers = find_signers(&cmd.common, &multisig_config.authorized_users).await?;
-    let key = utils::make_key(&signers[0]);
+    let key = SecretKey::generate();
 
     for s in &signers {
         println!("Signer found using {}", s.address());
     }
 
-    let pb = ProgressBar::new_spinner();
-    pb.enable_steady_tick(Duration::from_millis(100));
-    pb.set_style(
-        ProgressStyle::with_template("{spinner} {msg}")
-            .unwrap()
-            .tick_strings(CONNECTING_STRINGS),
-    );
+    let pb = connecting_spinner();
 
     let (endpoint, _ticket) = utils::start_gossip(key, true).await?;
 

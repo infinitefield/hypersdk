@@ -21,7 +21,7 @@ use anyhow::Context;
 use clap::ValueEnum;
 use hypersdk::hypercore::PrivateKeySigner;
 use iroh::{
-    Endpoint, SecretKey,
+    Endpoint,
     address_lookup::{dns::DnsAddressLookup, pkarr::PkarrPublisher},
     endpoint::presets::Minimal,
 };
@@ -90,15 +90,6 @@ pub fn keystore_dir() -> anyhow::Result<PathBuf> {
     Ok(home.join(".foundry").join("keystores"))
 }
 
-/// Generates a random secret key for the gossip node.
-pub fn make_key(_signer: &(impl Signer + ?Sized)) -> SecretKey {
-    // let public_address = signer.address();
-    // let mut address_bytes = [0u8; 32];
-    // address_bytes[0..20].copy_from_slice(&public_address[..]);
-    // SecretKey::from_bytes(&address_bytes)
-    SecretKey::generate()
-}
-
 /// Starts a gossip node for peer-to-peer multi-sig coordination.
 ///
 /// Creates an Iroh endpoint with DNS and mDNS discovery, initializes
@@ -144,6 +135,8 @@ pub async fn start_gossip(
 
 #[cfg(test)]
 mod gossip_tests {
+    use iroh::SecretKey;
+
     use super::*;
 
     #[tokio::test]
