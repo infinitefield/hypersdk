@@ -5,7 +5,10 @@
 use std::io::{Write, stdout};
 
 use clap::Args;
-use hypersdk::{Address, hypercore};
+use hypersdk::{
+    Address, hypercore,
+    hypercore::types::{ClearinghouseState, UserBalance},
+};
 use rust_decimal::Decimal;
 use serde::Serialize;
 
@@ -37,10 +40,8 @@ struct AccountState {
 #[derive(Serialize)]
 struct DexState {
     name: String,
-    account_value: Decimal,
-    margin_used: Decimal,
-    withdrawable: Decimal,
-    positions: Vec<Position>,
+    #[serde(flatten)]
+    account: AccountState,
 }
 
 #[derive(Serialize)]
@@ -49,6 +50,26 @@ struct Position {
     size: Decimal,
     entry_price: Option<Decimal>,
     unrealized_pnl: Decimal,
+}
+
+impl From<&ClearinghouseState> for AccountState {
+    fn from(state: &ClearinghouseState) -> Self {
+        Self {
+            account_value: state.margin_summary.account_value,
+            margin_used: state.margin_summary.total_margin_used,
+            withdrawable: state.withdrawable,
+            positions: state
+                .asset_positions
+                .iter()
+                .map(|p| Position {
+                    coin: p.position.coin.clone(),
+                    size: p.position.szi,
+                    entry_price: p.position.entry_px,
+                    unrealized_pnl: p.position.unrealized_pnl,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Command to query all balances for a user address.
@@ -110,9 +131,9 @@ impl BalanceCmd {
 
     fn print_pretty(
         &self,
-        spot_balances: &[hypersdk::hypercore::types::UserBalance],
-        perp_state: &hypersdk::hypercore::types::ClearinghouseState,
-        dex_states: &[(String, hypersdk::hypercore::types::ClearinghouseState)],
+        spot_balances: &[UserBalance],
+        perp_state: &ClearinghouseState,
+        dex_states: &[(String, ClearinghouseState)],
     ) -> anyhow::Result<()> {
         // Spot balances
         println!("=== Spot Balances ===");
@@ -128,59 +149,9 @@ impl BalanceCmd {
         }
         println!();
 
-        // Perp account
-        println!("=== Perp Account ===");
-        println!(
-            "  Account value: {}",
-            perp_state.margin_summary.account_value
-        );
-        println!(
-            "  Margin used:   {}",
-            perp_state.margin_summary.total_margin_used
-        );
-        println!("  Withdrawable:  {}", perp_state.withdrawable);
-
-        if !perp_state.asset_positions.is_empty() {
-            println!("  Positions:");
-            for pos in &perp_state.asset_positions {
-                let entry_px = pos
-                    .position
-                    .entry_px
-                    .map(|p| p.to_string())
-                    .unwrap_or_else(|| "-".to_string());
-                println!(
-                    "    {}: {} @ {} (pnl: {})",
-                    pos.position.coin, pos.position.szi, entry_px, pos.position.unrealized_pnl
-                );
-            }
-        }
-        println!();
-
-        // DEX states
+        print_account("Perp Account", perp_state);
         for (name, state) in dex_states {
-            println!("=== DEX: {} ===", name);
-            println!("  Account value: {}", state.margin_summary.account_value);
-            println!(
-                "  Margin used:   {}",
-                state.margin_summary.total_margin_used
-            );
-            println!("  Withdrawable:  {}", state.withdrawable);
-
-            if !state.asset_positions.is_empty() {
-                println!("  Positions:");
-                for pos in &state.asset_positions {
-                    let entry_px = pos
-                        .position
-                        .entry_px
-                        .map(|p| p.to_string())
-                        .unwrap_or_else(|| "-".to_string());
-                    println!(
-                        "    {}: {} @ {} (pnl: {})",
-                        pos.position.coin, pos.position.szi, entry_px, pos.position.unrealized_pnl
-                    );
-                }
-            }
-            println!();
+            print_account(&format!("DEX: {}", name), state);
         }
 
         Ok(())
@@ -188,9 +159,9 @@ impl BalanceCmd {
 
     fn print_table(
         &self,
-        spot_balances: &[hypersdk::hypercore::types::UserBalance],
-        perp_state: &hypersdk::hypercore::types::ClearinghouseState,
-        dex_states: &[(String, hypersdk::hypercore::types::ClearinghouseState)],
+        spot_balances: &[UserBalance],
+        perp_state: &ClearinghouseState,
+        dex_states: &[(String, ClearinghouseState)],
     ) -> anyhow::Result<()> {
         let mut writer = tabwriter::TabWriter::new(stdout());
 
@@ -232,9 +203,9 @@ impl BalanceCmd {
 
     fn print_json(
         &self,
-        spot_balances: &[hypersdk::hypercore::types::UserBalance],
-        perp_state: &hypersdk::hypercore::types::ClearinghouseState,
-        dex_states: &[(String, hypersdk::hypercore::types::ClearinghouseState)],
+        spot_balances: &[UserBalance],
+        perp_state: &ClearinghouseState,
+        dex_states: &[(String, ClearinghouseState)],
     ) -> anyhow::Result<()> {
         let output = BalanceOutput {
             spot: spot_balances
@@ -245,43 +216,100 @@ impl BalanceCmd {
                     total: b.total,
                 })
                 .collect(),
-            perp: AccountState {
-                account_value: perp_state.margin_summary.account_value,
-                margin_used: perp_state.margin_summary.total_margin_used,
-                withdrawable: perp_state.withdrawable,
-                positions: perp_state
-                    .asset_positions
-                    .iter()
-                    .map(|p| Position {
-                        coin: p.position.coin.clone(),
-                        size: p.position.szi,
-                        entry_price: p.position.entry_px,
-                        unrealized_pnl: p.position.unrealized_pnl,
-                    })
-                    .collect(),
-            },
+            perp: perp_state.into(),
             dexes: dex_states
                 .iter()
                 .map(|(name, state)| DexState {
                     name: name.clone(),
-                    account_value: state.margin_summary.account_value,
-                    margin_used: state.margin_summary.total_margin_used,
-                    withdrawable: state.withdrawable,
-                    positions: state
-                        .asset_positions
-                        .iter()
-                        .map(|p| Position {
-                            coin: p.position.coin.clone(),
-                            size: p.position.szi,
-                            entry_price: p.position.entry_px,
-                            unrealized_pnl: p.position.unrealized_pnl,
-                        })
-                        .collect(),
+                    account: state.into(),
                 })
                 .collect(),
         };
 
         println!("{}", serde_json::to_string_pretty(&output)?);
         Ok(())
+    }
+}
+
+/// Prints one perp account block: its margin summary and open positions.
+fn print_account(heading: &str, state: &ClearinghouseState) {
+    println!("=== {} ===", heading);
+    println!("  Account value: {}", state.margin_summary.account_value);
+    println!(
+        "  Margin used:   {}",
+        state.margin_summary.total_margin_used
+    );
+    println!("  Withdrawable:  {}", state.withdrawable);
+
+    if !state.asset_positions.is_empty() {
+        println!("  Positions:");
+        for pos in &state.asset_positions {
+            let entry_px = pos
+                .position
+                .entry_px
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            println!(
+                "    {}: {} @ {} (pnl: {})",
+                pos.position.coin, pos.position.szi, entry_px, pos.position.unrealized_pnl
+            );
+        }
+    }
+    println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The JSON shape `DexState` had before it flattened `AccountState`.
+    #[derive(Serialize)]
+    struct FlatDexState {
+        name: String,
+        account_value: Decimal,
+        margin_used: Decimal,
+        withdrawable: Decimal,
+        positions: Vec<Position>,
+    }
+
+    fn positions() -> Vec<Position> {
+        vec![
+            Position {
+                coin: "xyz:GOLD".into(),
+                size: Decimal::new(-15, 1),
+                entry_price: Some(Decimal::new(367427, 2)),
+                unrealized_pnl: Decimal::new(-66243755, 5),
+            },
+            Position {
+                coin: "xyz:HOOD".into(),
+                size: Decimal::new(3, 0),
+                entry_price: None,
+                unrealized_pnl: Decimal::ZERO,
+            },
+        ]
+    }
+
+    #[test]
+    fn dex_state_json_keeps_its_flat_shape() {
+        let flattened = vec![DexState {
+            name: "xyz".into(),
+            account: AccountState {
+                account_value: Decimal::new(1234567, 3),
+                margin_used: Decimal::new(10, 1),
+                withdrawable: Decimal::new(2, 0),
+                positions: positions(),
+            },
+        }];
+        let flat = vec![FlatDexState {
+            name: "xyz".into(),
+            account_value: Decimal::new(1234567, 3),
+            margin_used: Decimal::new(10, 1),
+            withdrawable: Decimal::new(2, 0),
+            positions: positions(),
+        }];
+        assert_eq!(
+            serde_json::to_string_pretty(&flattened).unwrap(),
+            serde_json::to_string_pretty(&flat).unwrap()
+        );
     }
 }
