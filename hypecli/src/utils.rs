@@ -68,22 +68,6 @@ pub enum OutputFormat {
     Json,
 }
 
-/// Common query arguments for order/fills queries.
-#[derive(clap::Args)]
-pub struct QueryArgs {
-    /// Filter by status (open, filled, canceled, all)
-    #[arg(long, default_value = "all")]
-    pub status: String,
-
-    /// Output format
-    #[arg(long, default_value = "pretty")]
-    pub format: OutputFormat,
-
-    /// Limit number of results
-    #[arg(long, default_value = "100")]
-    pub limit: usize,
-}
-
 /// Get the default keystore directory path (~/.foundry/keystores).
 pub fn keystore_dir() -> anyhow::Result<PathBuf> {
     let home = home_dir().ok_or_else(|| anyhow::anyhow!("Unable to locate home directory"))?;
