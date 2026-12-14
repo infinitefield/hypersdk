@@ -235,7 +235,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn perps(&self) -> Result<Vec<PerpMarket>> {
         super::perp_markets(self.base_url.clone(), self.http_client.clone(), None).await
     }
@@ -270,7 +269,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn perps_from(&self, dex: Dex) -> Result<Vec<PerpMarket>> {
         super::perp_markets(self.base_url.clone(), self.http_client.clone(), Some(dex)).await
     }
@@ -294,14 +292,12 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn perp_dexes(&self) -> Result<Vec<Dex>> {
         super::perp_dexes(self.base_url.clone(), self.http_client.clone()).await
     }
 
     /// Misspelled alias of [`Self::perp_dexes`].
     #[deprecated(since = "0.2.9", note = "use perp_dexes instead")]
-    #[inline(always)]
     pub async fn perp_dexs(&self) -> Result<Vec<Dex>> {
         self.perp_dexes().await
     }
@@ -323,7 +319,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn spot(&self) -> Result<Vec<SpotMarket>> {
         super::spot_markets(self.base_url.clone(), self.http_client.clone()).await
     }
@@ -345,7 +340,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn spot_tokens(&self) -> Result<Vec<SpotToken>> {
         super::spot_tokens(self.base_url.clone(), self.http_client.clone()).await
     }
@@ -363,7 +357,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn outcome_meta(&self) -> Result<OutcomeMeta> {
         super::outcome_meta(self.base_url.clone(), self.http_client.clone()).await
     }
@@ -387,7 +380,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn outcomes(&self) -> Result<Vec<super::OutcomeMarket>> {
         super::outcomes(self.base_url.clone(), self.http_client.clone()).await
     }
@@ -1018,7 +1010,6 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<Response> {
-        // Debug: print the action JSON to diagnose serialization issues.
         let action = GossipPriorityBid {
             slot_id,
             ip: ip.into(),
@@ -1061,19 +1052,17 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(
-                signer,
-                ScheduleCancel {
-                    time: Some(when.timestamp_millis() as u64),
-                },
-                nonce,
-                vault_address,
-                expires_after,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(
+            signer,
+            ScheduleCancel {
+                time: Some(when.timestamp_millis() as u64),
+            },
+            nonce,
+            vault_address,
+            expires_after,
+        )
+        .await?
+        .into_default()
     }
 
     /// Places a batch of orders.
@@ -1304,10 +1293,9 @@ impl Client {
             nonce,
         };
 
-        let resp = self
-            .sign_and_send(signer, approve_agent, nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send(signer, approve_agent, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Approve the maximum fee rate a builder can charge for routed orders.
@@ -1333,10 +1321,9 @@ impl Client {
             nonce,
         };
 
-        let resp = self
-            .sign_and_send(signer, approve_builder_fee, nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send(signer, approve_builder_fee, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Convert account to multi-signature user.
@@ -1395,10 +1382,9 @@ impl Client {
             nonce,
         };
 
-        let resp = self
-            .sign_and_send(signer, convert, nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send(signer, convert, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Helper function to transfer from spot Core balance to HyperEVM.
@@ -1424,7 +1410,7 @@ impl Client {
             .ok_or_else(|| anyhow!("token {token} doesn't have a cross chain address"))?;
 
         self.spot_send(
-            &signer,
+            signer,
             SpotSend {
                 destination,
                 token: SendToken(token),
@@ -1546,10 +1532,9 @@ impl Client {
         send: UsdSend,
         nonce: u64,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(signer, send.into_action(self.chain), nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send_sync(signer, send.into_action(self.chain), nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Deposit or withdraw USDC from a vault.
@@ -1579,10 +1564,9 @@ impl Client {
             is_deposit,
             usd: usd_raw,
         };
-        let resp = self
-            .sign_and_send_sync(signer, action, nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send_sync(signer, action, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Send USDC between spot and DEX/subaccount balances.
@@ -1691,21 +1675,19 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(
-                signer,
-                Action::UpdateLeverage(UpdateLeverage {
-                    asset,
-                    is_cross,
-                    leverage,
-                }),
-                nonce,
-                vault_address,
-                expires_after,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(
+            signer,
+            Action::UpdateLeverage(UpdateLeverage {
+                asset,
+                is_cross,
+                leverage,
+            }),
+            nonce,
+            vault_address,
+            expires_after,
+        )
+        .await?
+        .into_default()
     }
 
     /// Updates isolated margin for a position.
@@ -1721,21 +1703,19 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(
-                signer,
-                Action::UpdateIsolatedMargin(UpdateIsolatedMargin {
-                    asset,
-                    is_buy,
-                    ntli,
-                }),
-                nonce,
-                vault_address,
-                expires_after,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(
+            signer,
+            Action::UpdateIsolatedMargin(UpdateIsolatedMargin {
+                asset,
+                is_buy,
+                ntli,
+            }),
+            nonce,
+            vault_address,
+            expires_after,
+        )
+        .await?
+        .into_default()
     }
 
     /// Toggle the EVM user "big blocks" setting via signed action.
@@ -1757,19 +1737,17 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(
-                signer,
-                Action::EvmUserModify {
-                    using_big_blocks: toggle,
-                },
-                nonce,
-                vault_address,
-                expires_after,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(
+            signer,
+            Action::EvmUserModify {
+                using_big_blocks: toggle,
+            },
+            nonce,
+            vault_address,
+            expires_after,
+        )
+        .await?
+        .into_default()
     }
 
     /// Invalidate a nonce by sending a no-op action.
@@ -1791,11 +1769,9 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(signer, Action::Noop, nonce, vault_address, expires_after)
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(signer, Action::Noop, nonce, vault_address, expires_after)
+            .await?
+            .into_default()
     }
 
     // -----------------------------------------------------------------
@@ -1907,11 +1883,9 @@ impl Client {
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
         let action = Action::AgentSetAbstraction { abstraction: mode };
-        let resp = self
-            .sign_and_send_sync(signer, action, nonce, vault_address, expires_after)
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(signer, action, nonce, vault_address, expires_after)
+            .await?
+            .into_default()
     }
 
     /// Set abstraction mode via user-signed action (EIP-712 signing).
@@ -1947,17 +1921,15 @@ impl Client {
             nonce,
         };
 
-        let resp = self
-            .sign_and_send(
-                signer,
-                Action::UserSetAbstraction(action),
-                nonce,
-                None,
-                None,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send(
+            signer,
+            Action::UserSetAbstraction(action),
+            nonce,
+            None,
+            None,
+        )
+        .await?
+        .into_default()
     }
 
     /// Executes a multisig action on Hyperliquid.
