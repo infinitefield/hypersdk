@@ -353,25 +353,25 @@ pub enum AssetSpec<'a> {
 /// # Examples
 ///
 /// ```
-/// let spec = parse_asset_spec("BTC").unwrap();
+/// let spec = parse_asset_spec("BTC");
 /// // Returns AssetSpec::Perp("BTC")
 ///
-/// let spec = parse_asset_spec("PURR/USDC").unwrap();
+/// let spec = parse_asset_spec("PURR/USDC");
 /// // Returns AssetSpec::Spot("PURR", "USDC")
 ///
-/// let spec = parse_asset_spec("xyz:BTC").unwrap();
+/// let spec = parse_asset_spec("xyz:BTC");
 /// // Returns AssetSpec::Hip3Perp("xyz", "BTC")
 /// ```
-pub fn parse_asset_spec(asset: &str) -> anyhow::Result<AssetSpec<'_>> {
+pub fn parse_asset_spec(asset: &str) -> AssetSpec<'_> {
     if let Some((base, quote)) = asset.split_once('/') {
         // Spot market: BASE/QUOTE
-        Ok(AssetSpec::Spot(base, quote))
+        AssetSpec::Spot(base, quote)
     } else if let Some((dex, symbol)) = asset.split_once(':') {
         // HIP3 DEX: dex:SYMBOL
-        Ok(AssetSpec::Hip3Perp(dex, symbol))
+        AssetSpec::Hip3Perp(dex, symbol)
     } else {
         // Default: Hyperliquid perp
-        Ok(AssetSpec::Perp(asset))
+        AssetSpec::Perp(asset)
     }
 }
 
@@ -389,31 +389,7 @@ pub fn parse_asset_spec(asset: &str) -> anyhow::Result<AssetSpec<'_>> {
 ///
 /// The asset index for use in API calls.
 pub async fn resolve_asset(client: &HttpClient, asset: &str) -> anyhow::Result<usize> {
-    let spec = parse_asset_spec(asset)?;
-
-    match spec {
-        AssetSpec::Perp(symbol) => {
-            let perps = client.perps().await?;
-            find_perp_index(&perps, symbol)
-        }
-        AssetSpec::Spot(base, quote) => {
-            let spots = client.spot().await?;
-            let pos = find_spot_index(&spots, base, quote)?;
-            Ok(spots[pos].index)
-        }
-        AssetSpec::Hip3Perp(dex_name, symbol) => {
-            // First get the DEX
-            let dexes = client.perp_dexes().await?;
-            let dex = dexes
-                .iter()
-                .find(|d| d.name().eq_ignore_ascii_case(dex_name))
-                .ok_or_else(|| anyhow::anyhow!("HIP3 DEX '{}' not found", dex_name))?;
-
-            // Then get perps from that DEX
-            let perps = client.perps_from(dex.clone()).await?;
-            find_perp_index_with_dex(&perps, symbol, Some(dex_name))
-        }
-    }
+    Ok(resolve_market(client, asset).await?.index)
 }
 
 /// Resolved market metadata for order placement.
@@ -425,12 +401,10 @@ pub struct ResolvedMarket {
 
 /// Resolve an asset name to its index, price tick, and size decimals.
 pub async fn resolve_market(client: &HttpClient, asset: &str) -> anyhow::Result<ResolvedMarket> {
-    let spec = parse_asset_spec(asset)?;
-
-    match spec {
+    match parse_asset_spec(asset) {
         AssetSpec::Perp(symbol) => {
             let perps = client.perps().await?;
-            let idx = find_perp_index(&perps, symbol)?;
+            let idx = find_perp_index(&perps, symbol, str::eq_ignore_ascii_case)?;
             Ok(ResolvedMarket {
                 index: idx,
                 tick: perps[idx].table,
@@ -447,13 +421,8 @@ pub async fn resolve_market(client: &HttpClient, asset: &str) -> anyhow::Result<
             })
         }
         AssetSpec::Hip3Perp(dex_name, symbol) => {
-            let dexs = client.perp_dexes().await?;
-            let dex = dexs
-                .iter()
-                .find(|d| d.name().eq_ignore_ascii_case(dex_name))
-                .ok_or_else(|| anyhow::anyhow!("HIP3 DEX '{}' not found", dex_name))?;
-            let perps = client.perps_from(dex.clone()).await?;
-            let idx = find_perp_index_with_dex(&perps, symbol, Some(dex_name))?;
+            let perps = perps_on_dex(client, dex_name).await?;
+            let idx = find_perp_index(&perps, symbol, perp_name_matches)?;
             Ok(ResolvedMarket {
                 index: idx,
                 tick: perps[idx].table,
@@ -463,13 +432,24 @@ pub async fn resolve_market(client: &HttpClient, asset: &str) -> anyhow::Result<
     }
 }
 
-/// Find a perpetual market index by symbol with fuzzy matching suggestions.
-fn find_perp_index(perps: &[PerpMarket], symbol: &str) -> anyhow::Result<usize> {
-    // First try exact match
-    if let Some(index) = perps
+/// Lists the perps of a HIP-3 DEX, looked up by name.
+async fn perps_on_dex(client: &HttpClient, dex_name: &str) -> anyhow::Result<Vec<PerpMarket>> {
+    let dexes = client.perp_dexes().await?;
+    let dex = dexes
         .iter()
-        .position(|p| p.name.eq_ignore_ascii_case(symbol))
-    {
+        .find(|d| d.name().eq_ignore_ascii_case(dex_name))
+        .ok_or_else(|| anyhow::anyhow!("HIP3 DEX '{}' not found", dex_name))?;
+    client.perps_from(dex.clone()).await
+}
+
+/// Find a perpetual market index by symbol with fuzzy matching suggestions.
+fn find_perp_index(
+    perps: &[PerpMarket],
+    symbol: &str,
+    matches: impl Fn(&str, &str) -> bool,
+) -> anyhow::Result<usize> {
+    // First try exact match
+    if let Some(index) = perps.iter().position(|p| matches(&p.name, symbol)) {
         return Ok(index);
     }
 
@@ -478,50 +458,6 @@ fn find_perp_index(perps: &[PerpMarket], symbol: &str) -> anyhow::Result<usize> 
         .iter()
         .map(|p| {
             // For HIP3 format "dex:symbol", use just the symbol part
-            if let Some((_dex, sym)) = p.name.split_once(':') {
-                sym
-            } else {
-                &p.name
-            }
-        })
-        .collect();
-
-    // Find similar symbols
-    let similar = find_similar_symbols(&candidates, symbol, 3);
-
-    if similar.is_empty() {
-        Err(anyhow::anyhow!(
-            "Perpetual market '{}' not found. Use 'hypecli perps' to list available markets.",
-            symbol
-        ))
-    } else {
-        let suggestions = similar.join(", ");
-        Err(anyhow::anyhow!(
-            "Perpetual market '{}' not found. Did you mean: {}?",
-            symbol,
-            suggestions
-        ))
-    }
-}
-
-/// Find a perpetual market index for HIP3 perps with fuzzy matching.
-fn find_perp_index_with_dex(
-    perps: &[PerpMarket],
-    symbol: &str,
-    _dex_name: Option<&str>,
-) -> anyhow::Result<usize> {
-    // First try exact match
-    if let Some(index) = perps
-        .iter()
-        .position(|p| perp_name_matches(&p.name, symbol))
-    {
-        return Ok(index);
-    }
-
-    // Extract all candidate symbols for fuzzy matching
-    let candidates: Vec<&str> = perps
-        .iter()
-        .map(|p| {
             if let Some((_dex, sym)) = p.name.split_once(':') {
                 sym
             } else {
@@ -632,9 +568,7 @@ pub async fn resolve_asset_for_subscription(
     client: &HttpClient,
     asset: &str,
 ) -> anyhow::Result<ResolvedAsset> {
-    let spec = parse_asset_spec(asset)?;
-
-    match spec {
+    match parse_asset_spec(asset) {
         AssetSpec::Perp(symbol) => {
             // Verify the perp exists
             let perps = client.perps().await?;
@@ -673,15 +607,8 @@ pub async fn resolve_asset_for_subscription(
             })
         }
         AssetSpec::Hip3Perp(dex_name, symbol) => {
-            // First get the DEX
-            let dexes = client.perp_dexes().await?;
-            let dex = dexes
-                .iter()
-                .find(|d| d.name().eq_ignore_ascii_case(dex_name))
-                .ok_or_else(|| anyhow::anyhow!("HIP3 DEX '{}' not found", dex_name))?;
-
-            // Then verify the perp exists on that DEX
-            let perps = client.perps_from(dex.clone()).await?;
+            // Verify the perp exists on that DEX
+            let perps = perps_on_dex(client, dex_name).await?;
             let perp = perps
                 .iter()
                 .find(|p| perp_name_matches(&p.name, symbol))
