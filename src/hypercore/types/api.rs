@@ -119,7 +119,7 @@ pub enum Action {
         /// The target abstraction mode. Serialized as a short code (`"i"`, `"u"`, `"p"`).
         #[serde(
             serialize_with = "serialize_abstraction_agent",
-            deserialize_with = "deserialize_abstraction_agent"
+            deserialize_with = "deserialize_abstraction"
         )]
         abstraction: AbstractionMode,
     },
@@ -1046,7 +1046,8 @@ where
     serializer.serialize_str(mode.api_str())
 }
 
-fn deserialize_abstraction_api<'de, D>(deserializer: D) -> Result<AbstractionMode, D::Error>
+/// Accepts both the API string and the short agent code.
+fn deserialize_abstraction<'de, D>(deserializer: D) -> Result<AbstractionMode, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -1059,14 +1060,6 @@ where
     S: serde::Serializer,
 {
     serializer.serialize_str(mode.agent_code())
-}
-
-fn deserialize_abstraction_agent<'de, D>(deserializer: D) -> Result<AbstractionMode, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let s = String::deserialize(deserializer)?;
-    AbstractionMode::from_api_str(&s).map_err(serde::de::Error::custom)
 }
 
 /// Gossip priority bid action.
@@ -1140,7 +1133,7 @@ pub struct UserSetAbstractionAction {
     /// The abstraction mode (e.g., Standard, UnifiedAccount, PortfolioMargin).
     #[serde(
         serialize_with = "serialize_abstraction_api",
-        deserialize_with = "deserialize_abstraction_api"
+        deserialize_with = "deserialize_abstraction"
     )]
     pub abstraction: AbstractionMode,
     /// Request nonce (timestamp in ms).
