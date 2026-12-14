@@ -8,6 +8,7 @@ use alloy::{
     dyn_abi::TypedData,
     primitives::{Address, B256, Bytes},
     signers::{Signer, SignerSync, k256::ecdsa::RecoveryId},
+    sol_types::SolStruct,
 };
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
@@ -451,10 +452,7 @@ impl Action {
         let connection_id = self
             .hash(nonce, maybe_vault_address, expires_after)
             .map_err(|e| anyhow::anyhow!("Failed to hash action: {}", e))?;
-        Ok(solidity::Agent {
-            source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
-            connectionId: connection_id,
-        })
+        Ok(solidity::Agent::new(chain, connection_id))
     }
 
     /// Add multisig fields to any user-signed action's EIP-712 schema.
@@ -638,15 +636,9 @@ impl Action {
 
         match self.signing_typed_data(nonce, maybe_vault_address, expires_after, chain)? {
             Some(typed_data) => Ok(typed_data.eip712_signing_hash()?),
-            None => {
-                let connection_id = self
-                    .hash(nonce, maybe_vault_address, expires_after)
-                    .map_err(|e| anyhow::anyhow!("Failed to hash action: {}", e))?;
-                Ok(crate::hypercore::signing::agent_signing_hash(
-                    chain,
-                    connection_id,
-                ))
-            }
+            None => Ok(self
+                .agent(nonce, maybe_vault_address, expires_after, chain)?
+                .eip712_signing_hash(&CORE_MAINNET_EIP712_DOMAIN)),
         }
     }
 
@@ -1215,10 +1207,11 @@ impl MultiSigPayload {
         ) {
             Ok(data.eip712_signing_hash()?)
         } else {
-            Ok(crate::hypercore::signing::agent_signing_hash(
+            let agent = solidity::Agent::new(
                 chain,
                 self.connection_id(nonce, vault_address, expires_after)?,
-            ))
+            );
+            Ok(agent.eip712_signing_hash(&CORE_MAINNET_EIP712_DOMAIN))
         }
     }
 
@@ -1248,10 +1241,10 @@ impl MultiSigPayload {
         ) {
             Ok(signer.sign_dynamic_typed_data_sync(&data)?.into())
         } else {
-            let agent = solidity::Agent {
-                source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
-                connectionId: self.connection_id(nonce, vault_address, expires_after)?,
-            };
+            let agent = solidity::Agent::new(
+                chain,
+                self.connection_id(nonce, vault_address, expires_after)?,
+            );
             Ok(signer
                 .sign_typed_data_sync(&agent, &CORE_MAINNET_EIP712_DOMAIN)?
                 .into())
@@ -1285,12 +1278,13 @@ impl MultiSigPayload {
         ) {
             Ok(signer.sign_dynamic_typed_data(&data).await?.into())
         } else {
-            crate::hypercore::signing::sign_l1_action(
-                signer,
+            let agent = solidity::Agent::new(
                 chain,
                 self.connection_id(nonce, vault_address, expires_after)?,
-            )
-            .await
+            );
+            let typed_data =
+                TypedData::from_struct(&agent, Some(CORE_MAINNET_EIP712_DOMAIN.clone()));
+            Ok(signer.sign_dynamic_typed_data(&typed_data).await?.into())
         }
     }
 

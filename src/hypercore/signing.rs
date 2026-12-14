@@ -27,11 +27,7 @@ use chrono::{DateTime, Utc};
 #[inline(always)]
 pub fn agent_signing_hash(chain: Chain, connection_id: B256) -> B256 {
     use alloy::sol_types::SolStruct;
-    let agent = solidity::Agent {
-        source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
-        connectionId: connection_id,
-    };
-    agent.eip712_signing_hash(&CORE_MAINNET_EIP712_DOMAIN)
+    solidity::Agent::new(chain, connection_id).eip712_signing_hash(&CORE_MAINNET_EIP712_DOMAIN)
 }
 
 /// Signs an L1 action with EIP-712 (asynchronous version).
@@ -41,10 +37,7 @@ pub async fn sign_l1_action<S: Signer + Send + Sync>(
     chain: Chain,
     connection_id: B256,
 ) -> anyhow::Result<Signature> {
-    let agent = solidity::Agent {
-        source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
-        connectionId: connection_id,
-    };
+    let agent = solidity::Agent::new(chain, connection_id);
     // Hardware signers need the typed fields, not just a precomputed hash.
     let typed_data = TypedData::from_struct(&agent, Some(CORE_MAINNET_EIP712_DOMAIN.clone()));
     let sig = signer.sign_dynamic_typed_data(&typed_data).await?;
