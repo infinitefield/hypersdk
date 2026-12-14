@@ -584,14 +584,7 @@ where
         token1: Address,
         fee: u32,
     ) -> Result<U160> {
-        let factory = self.factory();
-        let pool_address = factory
-            .getPool(token0, token1, U24::from(fee))
-            .call()
-            .await?;
-        let pool = self.pool(pool_address);
-        let slot0 = pool.slot0().call().await?;
-        Ok(slot0.sqrtPriceX96)
+        Ok(self.slot0(token0, token1, fee).await?.sqrtPriceX96)
     }
 
     /// Returns the pool's slot0.
