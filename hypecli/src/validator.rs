@@ -1105,7 +1105,7 @@ mod tests {
                 assert_eq!(single.recover(chain).unwrap(), key1.address());
 
                 // P2P gossip msgpack round-trip (`rmp_serde::to_vec` -> `from_slice`),
-                // matching `multisig::proto::Codec`.
+                // matching `multisig::session::proto::Codec`.
                 let proposal = MultiSigPayload {
                     multi_sig_user: multisig.to_string().to_lowercase(),
                     outer_signer: key1.address().to_string().to_lowercase(),
