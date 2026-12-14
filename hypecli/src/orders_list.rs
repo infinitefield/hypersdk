@@ -100,11 +100,9 @@ impl ListOrdersCmd {
         let orders: Vec<_> = orders
             .into_iter()
             .filter(|o| {
-                if let Some(ref coin) = self.coin {
-                    o.order.coin.eq_ignore_ascii_case(coin)
-                } else {
-                    true
-                }
+                self.coin
+                    .as_deref()
+                    .is_none_or(|coin| o.order.coin.eq_ignore_ascii_case(coin))
             })
             .collect();
 
@@ -261,11 +259,9 @@ impl FillsCmd {
         let fills: Vec<_> = fills
             .into_iter()
             .filter(|f| {
-                if let Some(ref coin) = self.coin {
-                    f.coin.eq_ignore_ascii_case(coin)
-                } else {
-                    true
-                }
+                self.coin
+                    .as_deref()
+                    .is_none_or(|coin| f.coin.eq_ignore_ascii_case(coin))
             })
             .collect();
 
