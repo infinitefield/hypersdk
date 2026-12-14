@@ -19,8 +19,9 @@ use super::{deploy, solidity};
 use crate::hypercore::{
     ApiError, Chain,
     types::{
-        BatchCancel, BatchCancelCloid, BatchModify, BatchOrder, CORE_MAINNET_EIP712_DOMAIN,
-        OidOrCloid, OrderRequest, OrderResponseStatus, ScheduleCancel, Signature,
+        AgentSendAsset, BatchCancel, BatchCancelCloid, BatchModify, BatchOrder,
+        CORE_MAINNET_EIP712_DOMAIN, OidOrCloid, OrderRequest, OrderResponseStatus, ScheduleCancel,
+        SendAsset, Signature, SpotSend, UsdSend,
     },
     utils::{self, get_typed_data},
 };
@@ -835,6 +836,162 @@ pub struct AgentSendAssetAction {
     pub nonce: u64,
 }
 
+impl UsdSend {
+    /// Converts this into a signable `UsdSendAction`.
+    ///
+    /// The signature chain ID is taken from `chain` (see [`Chain::arbitrum_id`]).
+    ///
+    /// # Parameters
+    ///
+    /// - `chain`: Whether this is mainnet or testnet
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use hypersdk::hypercore::{Chain, types::UsdSend};
+    /// use rust_decimal::dec;
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// let send = UsdSend {
+    ///     destination: "0x0000000000000000000000000000000000000001".parse()?,
+    ///     amount: dec!(100),
+    ///     time: chrono::Utc::now().timestamp_millis() as u64,
+    /// };
+    ///
+    /// let action = send.into_action(Chain::Mainnet);
+    /// assert_eq!(action.signature_chain_id, "0xa4b1");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn into_action(self, chain: Chain) -> UsdSendAction {
+        UsdSendAction {
+            signature_chain_id: chain.arbitrum_id().to_owned(),
+            hyperliquid_chain: chain,
+            destination: self.destination,
+            amount: self.amount,
+            time: self.time,
+        }
+    }
+}
+
+impl SpotSend {
+    /// Converts this into a signable `SpotSendAction`.
+    ///
+    /// The signature chain ID is taken from `chain` (see [`Chain::arbitrum_id`]).
+    ///
+    /// # Parameters
+    ///
+    /// - `chain`: Whether this is mainnet or testnet
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use hypersdk::hypercore::{Chain, SpotToken, types::{SendToken, SpotSend}};
+    /// use rust_decimal::dec;
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// # let purr_token = SpotToken {
+    /// #     name: "PURR".into(), index: 1, token_id: Default::default(),
+    /// #     evm_contract: None, cross_chain_address: None,
+    /// #     sz_decimals: 0, wei_decimals: 5, evm_extra_decimals: 13,
+    /// # };
+    /// let send = SpotSend {
+    ///     destination: "0x0000000000000000000000000000000000000001".parse()?,
+    ///     token: SendToken(purr_token),
+    ///     amount: dec!(1000),
+    ///     time: chrono::Utc::now().timestamp_millis() as u64,
+    /// };
+    ///
+    /// let action = send.into_action(Chain::Mainnet);
+    /// assert_eq!(action.signature_chain_id, "0xa4b1");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn into_action(self, chain: Chain) -> SpotSendAction {
+        SpotSendAction {
+            signature_chain_id: chain.arbitrum_id().to_owned(),
+            hyperliquid_chain: chain,
+            destination: self.destination,
+            token: self.token.to_string(),
+            amount: self.amount,
+            time: self.time,
+        }
+    }
+}
+
+impl SendAsset {
+    /// Converts this into a signable `SendAssetAction`.
+    ///
+    /// The signature chain ID is taken from `chain` (see [`Chain::arbitrum_id`]).
+    ///
+    /// # Parameters
+    ///
+    /// - `chain`: Whether this is mainnet or testnet
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use hypersdk::hypercore::{
+    ///     Chain, SpotToken,
+    ///     types::{AssetTarget, SendAsset, SendToken},
+    /// };
+    /// use rust_decimal::dec;
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// # let token = SpotToken {
+    /// #     name: "PURR".into(), index: 1, token_id: Default::default(),
+    /// #     evm_contract: None, cross_chain_address: None,
+    /// #     sz_decimals: 0, wei_decimals: 5, evm_extra_decimals: 13,
+    /// # };
+    /// let send = SendAsset {
+    ///     destination: "0x0000000000000000000000000000000000000001".parse()?,
+    ///     source_dex: AssetTarget::Perp,
+    ///     destination_dex: AssetTarget::Spot,
+    ///     token: SendToken(token),
+    ///     amount: dec!(500),
+    ///     from_sub_account: String::new(),
+    ///     nonce: 12345,
+    /// };
+    ///
+    /// let action = send.into_action(Chain::Mainnet);
+    /// assert_eq!(action.signature_chain_id, "0xa4b1");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn into_action(self, chain: Chain) -> SendAssetAction {
+        SendAssetAction {
+            signature_chain_id: chain.arbitrum_id().to_owned(),
+            hyperliquid_chain: chain,
+            destination: self.destination,
+            source_dex: self.source_dex.to_string(),
+            destination_dex: self.destination_dex.to_string(),
+            token: self.token.to_string(),
+            amount: self.amount,
+            from_sub_account: self.from_sub_account,
+            nonce: self.nonce,
+        }
+    }
+}
+
+impl AgentSendAsset {
+    /// Converts this into a signable [`AgentSendAssetAction`].
+    #[must_use]
+    pub fn into_action(self) -> AgentSendAssetAction {
+        AgentSendAssetAction {
+            destination: self.destination,
+            source_dex: self.source_dex.to_string(),
+            destination_dex: self.destination_dex.to_string(),
+            token: self.token.to_string(),
+            amount: self.amount,
+            from_sub_account: self.from_sub_account,
+            nonce: self.nonce,
+        }
+    }
+}
+
 /// Approve agent
 ///
 /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#approve-an-api-wallet>
@@ -914,11 +1071,39 @@ pub struct ConvertToMultiSigUser {
     /// The chain this action is being executed on.
     pub hyperliquid_chain: Chain,
     /// Signers configuration (authorized users and threshold) as JSON string
-    #[serde(serialize_with = "crate::hypercore::utils::serialize_signers_as_json")]
-    #[serde(deserialize_with = "crate::hypercore::utils::deserialize_signers_as_json")]
+    #[serde(serialize_with = "serialize_signers_as_json")]
+    #[serde(deserialize_with = "deserialize_signers_as_json")]
     pub signers: SignersConfig,
     /// Request nonce
     pub nonce: u64,
+}
+
+/// Serializes SignersConfig as a JSON string, or "null" if authorized_users is empty.
+///
+/// When converting a multisig user back to a normal user, the signers field should be "null".
+fn serialize_signers_as_json<S>(value: &SignersConfig, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    if value.authorized_users.is_empty() {
+        serializer.serialize_str("null")
+    } else {
+        let json = serde_json::to_string(value).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(&json)
+    }
+}
+
+fn deserialize_signers_as_json<'de, D>(deserializer: D) -> Result<SignersConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = String::deserialize(deserializer)?;
+    if s == "null" {
+        Ok(Default::default())
+    } else {
+        let data = serde_json::from_str(&s).map_err(serde::de::Error::custom)?;
+        Ok(data)
+    }
 }
 
 /// Request to update isolated margin for a position.
