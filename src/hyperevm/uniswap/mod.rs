@@ -160,7 +160,7 @@ fn get_amounts_from_liquidity(
 /// Convert a price to sqrtPriceLimitX96 format: `sqrt_price_limit_x96(price, scale)`
 #[must_use]
 pub fn sqrt_price_limit_x96(price: Decimal, scale: u32) -> U160 {
-    let q96 = U160::from(2).pow(U160::from(96));
+    let q96 = U160::ONE << 96;
     let price = U160::from((price * Decimal::TEN.powi(scale as i64)).to_i128().unwrap());
     let sqrt = price.root(2);
     // sqrt * q96 / 18 digits (evm default max digits)
@@ -506,22 +506,22 @@ where
                 }
             }
 
-            let pools = &pools[&prehash];
-            let (decimals0, decimals1, pool_address) =
-                (pools.decimals0, pools.decimals1, pools.pool_address);
+            let PositionData {
+                decimals0,
+                decimals1,
+                pool_address,
+            } = pools[&prehash];
 
-            let max_u128: u128 = u128::MAX;
             let params = CollectParams {
                 tokenId: token_id,
                 recipient: target_address,
-                amount0Max: max_u128,
-                amount1Max: max_u128,
+                amount0Max: u128::MAX,
+                amount1Max: u128::MAX,
             };
 
             let collect_call = npm.collect(params);
             let res = collect_call.from(target_address).call().await?;
 
-            use std::convert::TryFrom;
             let fees_in_0 = Decimal::from(u128::try_from(res.amount0)?);
             let fees_in_1 = Decimal::from(u128::try_from(res.amount1)?);
 
@@ -534,7 +534,7 @@ where
             let in_range = tick_in_range(slot0.tick, pos.tickLower, pos.tickUpper);
 
             let (amount0_raw, amount1_raw) = get_amounts_from_liquidity(
-                pos.liquidity as u128,
+                pos.liquidity,
                 pos.tickLower.try_into()?,
                 pos.tickUpper.try_into()?,
                 slot0.tick.try_into()?,
@@ -685,7 +685,7 @@ mod tests {
     use alloy::primitives::U160;
     use rust_decimal::{Decimal, dec};
 
-    use super::{price_from_sqrt_x96, sqrt_x96_to_price};
+    use super::{price_from_sqrt_x96, sqrt_x96_to_price, tick_in_range};
 
     #[test]
     fn parity_with_equal_18_decimals_returns_one() {
@@ -758,11 +758,6 @@ mod tests {
     fn panics_past_decimal_max() {
         let _ = sqrt_x96_to_price(U160::MAX, 0, 0);
     }
-}
-
-#[cfg(test)]
-mod range_tests {
-    use super::tick_in_range;
 
     #[test]
     fn position_range_is_half_open() {
