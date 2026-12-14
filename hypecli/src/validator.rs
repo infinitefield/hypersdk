@@ -22,9 +22,9 @@ use hypersdk::{
     hypercore::{
         Chain, HttpClient,
         api::{
-            Action, ApproveAgent, CDepositAction, CSignerAction, CValidatorAction,
-            CWithdrawAction, TokenDelegateAction, ValidatorL1Stream, ValidatorNodeIp,
-            ValidatorProfile, ValidatorProfileChange, ValidatorRegistration,
+            Action, ApproveAgent, CDepositAction, CSignerAction, CValidatorAction, CWithdrawAction,
+            TokenDelegateAction, ValidatorL1Stream, ValidatorNodeIp, ValidatorProfile,
+            ValidatorProfileChange, ValidatorRegistration,
         },
     },
     hyperevm::{from_wei, to_wei},
@@ -746,9 +746,9 @@ impl ApproveAgentCmd {
         self.signer
             .execute_default(client, |account, nonce| {
                 match &agent_name {
-                    Some(name) => println!(
-                        "Approving agent '{name}' ({agent_address}) for account {account}"
-                    ),
+                    Some(name) => {
+                        println!("Approving agent '{name}' ({agent_address}) for account {account}")
+                    }
                     None => {
                         println!("Approving unnamed agent ({agent_address}) for account {account}")
                     }
@@ -836,7 +836,8 @@ fn resolve_unjailed(
     if let Some(flag) = explicit {
         return Ok(flag);
     }
-    let summaries = summaries.context("validator summaries missing for automatic unjailed check")?;
+    let summaries =
+        summaries.context("validator summaries missing for automatic unjailed check")?;
     let Some(summary) = summaries.iter().find(|v| v.validator == account) else {
         bail!(
             "account {account} is not a registered validator on {chain}; pass --multi-sig-addr <VALIDATOR_ADDR> or set --unjailed / --jail explicitly"
@@ -1090,7 +1091,7 @@ mod tests {
                 assert_eq!(single.recover(chain).unwrap(), key1.address());
 
                 // P2P gossip msgpack round-trip (`rmp_serde::to_vec` -> `from_slice`),
-                // matching `multisig::session::proto::Codec`.
+                // matching `multisig_session::proto::Codec`.
                 let proposal = MultiSigPayload {
                     multi_sig_user: multisig.to_string().to_lowercase(),
                     outer_signer: key1.address().to_string().to_lowercase(),
