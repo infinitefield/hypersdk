@@ -393,11 +393,8 @@ impl Client {
 
     /// Send an info request to `/info` and deserialize the JSON response.
     ///
-    /// Private helper that encapsulates the repeated HTTP send → check status →
-    /// parse JSON workflow used across all unsigned info endpoint methods.
-    ///
-    /// The `label` parameter is included in error messages for debugging — it should
-    /// identify the calling endpoint (e.g., `"open_orders"`, `"user_balances"`).
+    /// `label` prefixes the error messages and should name the calling endpoint
+    /// (e.g., `"open_orders"`, `"user_balances"`).
     pub(crate) async fn send_info_request<R>(
         &self,
         label: &str,
@@ -406,19 +403,8 @@ impl Client {
     where
         R: for<'de> Deserialize<'de>,
     {
-        let mut api_url = self.base_url.clone();
-        api_url.set_path("/info");
-
-        let res = self.http_client.post(api_url).json(&req).send().await?;
-        let status = res.status();
-        let bytes = res.bytes().await?;
-        let text = String::from_utf8_lossy(&bytes);
-
-        if !status.is_success() {
-            return Err(ApiError(format!("[{label}] HTTP {status} body={text}")).into());
-        }
-
-        serde_json::from_str(&text).with_context(|| format!("[{label}] body={text}"))
+        let request = self.http_client.post(self.url("/info")).json(req);
+        post_json(request, &format!("[{label}] ")).await
     }
 
     /// Returns all open orders for a user.
@@ -2100,26 +2086,8 @@ impl Client {
             self.chain,
         );
 
-        let http_client = self.http_client.clone();
-        let mut url = self.base_url.clone();
-        url.set_path("/exchange");
-
-        async move {
-            let req = res?;
-            let res = http_client.post(url).json(&req).send().await?;
-
-            let status = res.status();
-            let bytes = res.bytes().await?;
-            let text = String::from_utf8_lossy(&bytes);
-
-            if !status.is_success() {
-                return Err(ApiError(format!("HTTP {status} body={text}")).into());
-            }
-
-            let parsed = serde_json::from_str(&text).with_context(|| format!("body={text}"))?;
-
-            Ok(parsed)
-        }
+        let request = self.http_client.post(self.url("/exchange"));
+        async move { post_json(request.json(&res?), "").await }
     }
 
     /// Send a signed action hashing.
@@ -2147,30 +2115,19 @@ impl Client {
 
     #[doc(hidden)]
     pub async fn send(&self, req: ActionRequest) -> Result<Response> {
-        let http_client = self.http_client.clone();
-        let mut url = self.base_url.clone();
-        url.set_path("/exchange");
-
-        let res = http_client
-            .post(url)
+        let request = self
+            .http_client
+            .post(self.url("/exchange"))
             .timeout(Duration::from_secs(5))
-            // .header(header::CONTENT_TYPE, "application/json")
-            // .body(text)
-            .json(&req)
-            .send()
-            .await?;
+            .json(&req);
+        post_json(request, "").await
+    }
 
-        let status = res.status();
-        let bytes = res.bytes().await?;
-        let text = String::from_utf8_lossy(&bytes);
-
-        if !status.is_success() {
-            return Err(ApiError(format!("HTTP {status} body={text}")).into());
-        }
-
-        let parsed = serde_json::from_str(&text).with_context(|| format!("body={text}"))?;
-
-        Ok(parsed)
+    /// This client's base URL with its path set to `path`.
+    fn url(&self, path: &str) -> Url {
+        let mut url = self.base_url.clone();
+        url.set_path(path);
+        url
     }
 
     /// Returns combined perpetual metadata and asset contexts.
@@ -3428,6 +3385,26 @@ impl Client {
             expires_after,
         )
     }
+}
+
+/// Sends `request` and parses the JSON reply.
+///
+/// A non-success status becomes an [`ApiError`] carrying the body. Both error messages start
+/// with `prefix`, which callers use to name the endpoint.
+async fn post_json<R>(request: reqwest::RequestBuilder, prefix: &str) -> Result<R>
+where
+    R: for<'de> Deserialize<'de>,
+{
+    let res = request.send().await?;
+    let status = res.status();
+    let bytes = res.bytes().await?;
+    let text = String::from_utf8_lossy(&bytes);
+
+    if !status.is_success() {
+        return Err(ApiError(format!("{prefix}HTTP {status} body={text}")).into());
+    }
+
+    serde_json::from_str(&text).with_context(|| format!("{prefix}body={text}"))
 }
 
 /// Builder for constructing and executing multisig transactions on Hyperliquid.
