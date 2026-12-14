@@ -3183,8 +3183,9 @@ impl Client {
             is_finalize,
             nonce,
         });
-        let req = action.sign(signer, nonce, None, None, self.chain).await?;
-        self.send(req).await?.into_default()
+        self.sign_and_send(signer, action, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Remove a trading account's staking link.
@@ -3200,8 +3201,9 @@ impl Client {
             trading_user,
             nonce,
         });
-        let req = action.sign(signer, nonce, None, None, self.chain).await?;
-        self.send(req).await?.into_default()
+        self.sign_and_send(signer, action, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Enable or disable portfolio margin for an account.
@@ -3219,8 +3221,9 @@ impl Client {
             enabled,
             nonce,
         });
-        let req = action.sign(signer, nonce, None, None, self.chain).await?;
-        self.send(req).await?.into_default()
+        self.sign_and_send(signer, action, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Submit a HIP-4 outcome action (`userOutcome`): split, merge, or negate outcome tokens.
