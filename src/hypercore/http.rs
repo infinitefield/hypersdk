@@ -1115,21 +1115,7 @@ impl Client {
         let cloids: Vec<_> = batch.orders.iter().map(|req| req.cloid).collect();
 
         let future = self.sign_and_send_sync(signer, batch, nonce, vault_address, expires_after);
-        async move {
-            let resp = future.await.map_err(|err| ActionError {
-                ids: cloids.clone(),
-                err: err.to_string(),
-            })?;
-
-            match resp {
-                Response::Ok(OkResponse::Order { statuses }) => Ok(statuses),
-                Response::Err(err) => Err(ActionError { ids: cloids, err }),
-                _ => Err(ActionError {
-                    ids: cloids,
-                    err: format!("unexpected response type: {resp:?}"),
-                }),
-            }
-        }
+        async move { order_statuses(future.await, cloids, placed) }
     }
 
     /// Place a market buy or sell order for any tradeable market.
@@ -1224,22 +1210,7 @@ impl Client {
         let oids: Vec<_> = batch.cancels.iter().map(|req| req.oid).collect();
 
         let future = self.sign_and_send_sync(signer, batch, nonce, vault_address, expires_after);
-
-        async move {
-            let resp = future.await.map_err(|err| ActionError {
-                ids: oids.clone(),
-                err: err.to_string(),
-            })?;
-
-            match resp {
-                Response::Ok(OkResponse::Cancel { statuses }) => Ok(statuses),
-                Response::Err(err) => Err(ActionError { ids: oids, err }),
-                _ => Err(ActionError {
-                    ids: oids,
-                    err: format!("unexpected response type: {resp:?}"),
-                }),
-            }
-        }
+        async move { order_statuses(future.await, oids, canceled) }
     }
 
     /// Cancel a batch of orders by client-assigned order ID (CLOID).
@@ -1259,22 +1230,7 @@ impl Client {
         let cloids: Vec<_> = batch.cancels.iter().map(|req| req.cloid).collect();
 
         let future = self.sign_and_send_sync(signer, batch, nonce, vault_address, expires_after);
-
-        async move {
-            let resp = future.await.map_err(|err| ActionError {
-                ids: cloids.clone(),
-                err: err.to_string(),
-            })?;
-
-            match resp {
-                Response::Ok(OkResponse::Cancel { statuses }) => Ok(statuses),
-                Response::Err(err) => Err(ActionError { ids: cloids, err }),
-                _ => Err(ActionError {
-                    ids: cloids,
-                    err: format!("unexpected response type: {resp:?}"),
-                }),
-            }
-        }
+        async move { order_statuses(future.await, cloids, canceled) }
     }
 
     /// Modify a batch of existing orders (change price, size, or both).
@@ -1295,22 +1251,7 @@ impl Client {
         let cloids: Vec<_> = batch.modifies.iter().map(|req| req.oid).collect();
 
         let future = self.sign_and_send_sync(signer, batch, nonce, vault_address, expires_after);
-
-        async move {
-            let resp = future.await.map_err(|err| ActionError {
-                ids: cloids.clone(),
-                err: err.to_string(),
-            })?;
-
-            match resp {
-                Response::Ok(OkResponse::Order { statuses }) => Ok(statuses),
-                Response::Err(err) => Err(ActionError { ids: cloids, err }),
-                _ => Err(ActionError {
-                    ids: cloids,
-                    err: format!("unexpected response type: {resp:?}"),
-                }),
-            }
-        }
+        async move { order_statuses(future.await, cloids, placed) }
     }
 
     /// Approve a new agent.
@@ -3411,6 +3352,42 @@ where
     serde_json::from_str(&text).with_context(|| format!("{prefix}body={text}"))
 }
 
+/// Turns the reply to an order, cancel or modify into its per-order statuses.
+///
+/// `pick` takes the statuses out of the reply kind the action expects and hands any other
+/// kind back. Every failure carries `ids`.
+fn order_statuses<T>(
+    resp: Result<Response>,
+    ids: Vec<T>,
+    pick: fn(OkResponse) -> Result<Vec<OrderResponseStatus>, OkResponse>,
+) -> Result<Vec<OrderResponseStatus>, ActionError<T>> {
+    let err = match resp {
+        Ok(Response::Ok(ok)) => match pick(ok) {
+            Ok(statuses) => return Ok(statuses),
+            Err(other) => format!("unexpected response type: {:?}", Response::Ok(other)),
+        },
+        Ok(Response::Err(err)) => err,
+        Err(err) => err.to_string(),
+    };
+    Err(ActionError { ids, err })
+}
+
+/// The statuses of an order or modify reply.
+fn placed(ok: OkResponse) -> Result<Vec<OrderResponseStatus>, OkResponse> {
+    match ok {
+        OkResponse::Order { statuses } => Ok(statuses),
+        other => Err(other),
+    }
+}
+
+/// The statuses of a cancel reply.
+fn canceled(ok: OkResponse) -> Result<Vec<OrderResponseStatus>, OkResponse> {
+    match ok {
+        OkResponse::Cancel { statuses } => Ok(statuses),
+        other => Err(other),
+    }
+}
+
 /// Builder for constructing and executing multisig transactions on Hyperliquid.
 ///
 /// The `MultiSig` struct provides a fluent API for building multisig transactions that require
@@ -3633,40 +3610,24 @@ where
     ) -> Result<Vec<OrderResponseStatus>, ActionError<Cloid>> {
         let cloids: Vec<_> = batch.orders.iter().map(|req| req.cloid).collect();
 
-        let action = multisig_collect_signatures_with_context(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            Action::Order(batch),
-            self.nonce,
-            vault_address,
-            expires_after,
-            self.client.chain,
-        )
-        .await
-        .map_err(|err| ActionError {
-            ids: cloids.clone(),
-            err: err.to_string(),
-        })?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, vault_address, expires_after)
-            .await
-            .map_err(|err| ActionError {
-                ids: cloids.clone(),
-                err: err.to_string(),
-            })?;
-
-        match resp {
-            Response::Ok(OkResponse::Order { statuses }) => Ok(statuses),
-            Response::Err(err) => Err(ActionError { ids: cloids, err }),
-            _ => Err(ActionError {
-                ids: cloids,
-                err: format!("unexpected response type: {resp:?}"),
-            }),
-        }
+        let resp = async {
+            let action = multisig_collect_signatures_with_context(
+                self.lead.address(),
+                self.multi_sig_user,
+                self.signers.iter().copied(),
+                self.signatures.iter().copied(),
+                Action::Order(batch),
+                self.nonce,
+                vault_address,
+                expires_after,
+                self.client.chain,
+            )
+            .await?;
+            self.client
+                .sign_and_send(self.lead, action, self.nonce, vault_address, expires_after)
+                .await
+        };
+        order_statuses(resp.await, cloids, placed)
     }
 
     /// Send USDC from the multisig account.
