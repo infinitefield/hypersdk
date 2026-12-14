@@ -303,6 +303,59 @@ mod tests {
         );
     }
 
+    /// Pins the lead signature over a multisig envelope, sync and async, with and
+    /// without a vault and expiry.
+    #[tokio::test]
+    async fn multisig_lead_msg_sync_matches_async_and_recovers() {
+        let signer = get_signer();
+        let multi_sig_user: Address = "0x1111111111111111111111111111111111111111"
+            .parse()
+            .unwrap();
+        let nonce = 1_700_000_000_000u64;
+        let vault: Address = "0x3333333333333333333333333333333333333333"
+            .parse()
+            .unwrap();
+        let expiry = DateTime::<Utc>::from_timestamp_millis(1_700_000_060_000).unwrap();
+        let cases = [
+            (
+                Chain::Mainnet,
+                None,
+                None,
+                "0xf3fd4b2e2c442f10c9c512c6c340286f14be6f28a8c89557c7e808bfca67cc523662f034e51d5cddf6279963c84ed3a80e087383d61b102cf0b894b135e9679b1b",
+            ),
+            (
+                Chain::Testnet,
+                Some(vault),
+                Some(expiry),
+                "0xeed3d8b5499ebb3c3ffe5216f85684c7e401e321d10ff4c4e064bff767c67df74d2f50f6d4a14fc8ae32d8e577795fa890a4ba92ad687645d884db80af25e68c1b",
+            ),
+        ];
+        for (chain, vault, expiry, expected) in cases {
+            let multi = multisig_collect_signatures_with_context(
+                signer.address(),
+                multi_sig_user,
+                std::iter::once(&signer),
+                std::iter::empty(),
+                Action::Noop,
+                nonce,
+                vault,
+                expiry,
+                chain,
+            )
+            .await
+            .unwrap();
+            let sync = multisig_lead_msg_sync(&signer, multi.clone(), nonce, vault, expiry, chain)
+                .unwrap();
+            let async_ = multisig_lead_msg(&signer, multi, nonce, vault, expiry, chain)
+                .await
+                .unwrap();
+            let json = serde_json::to_string(&sync).unwrap();
+            assert_eq!(json, serde_json::to_string(&async_).unwrap());
+            assert_eq!(sync.signature.to_string(), expected);
+            assert_eq!(sync.recover(chain).unwrap(), signer.address());
+        }
+    }
+
     #[test]
     fn test_recover_batch_order_with_priority_rate() {
         use rust_decimal::dec;
