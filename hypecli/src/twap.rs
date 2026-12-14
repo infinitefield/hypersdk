@@ -3,14 +3,14 @@ use alloy::signers::local::PrivateKeySigner;
 use clap::Args;
 use futures::StreamExt;
 use hypersdk::hypercore::{
-    self, BatchCancel, BatchModify, BatchOrder, Cancel, Chain, HttpClient, Modify, OidOrCloid,
-    OrderGrouping, OrderRequest, OrderTypePlacement, PriceTick, TimeInForce,
+    BatchCancel, BatchModify, BatchOrder, Cancel, HttpClient, Modify, OidOrCloid, OrderGrouping,
+    OrderRequest, OrderTypePlacement, PriceTick, TimeInForce,
     types::{Incoming, OrderResponseStatus, Side as BookSide, Subscription},
     ws::Event,
 };
 use rust_decimal::{Decimal, RoundingStrategy};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::time::{Instant, Interval, interval};
+use tokio::time::{Instant, Interval, interval_at};
 
 use crate::SignerArgs;
 use crate::orders::Side;
@@ -132,11 +132,7 @@ impl TwapState {
             Side::Buy => self.best_ask.map(|a| a * (Decimal::ONE + slippage_mult)),
             Side::Sell => self.best_bid.map(|b| b * (Decimal::ONE - slippage_mult)),
         }?;
-        let book_side = match side {
-            Side::Buy => BookSide::Bid,
-            Side::Sell => BookSide::Ask,
-        };
-        self.tick.round_by_side(book_side, raw, false)
+        self.round(side, raw)
     }
 
     fn top_of_book_price(&self, side: Side) -> Option<Decimal> {
@@ -144,11 +140,16 @@ impl TwapState {
             Side::Buy => self.best_bid?,
             Side::Sell => self.best_ask?,
         };
+        self.round(side, raw)
+    }
+
+    /// Rounds a price to the tick, toward the book side the order rests on.
+    fn round(&self, side: Side, px: Decimal) -> Option<Decimal> {
         let book_side = match side {
             Side::Buy => BookSide::Bid,
             Side::Sell => BookSide::Ask,
         };
-        self.tick.round_by_side(book_side, raw, false)
+        self.tick.round_by_side(book_side, px, false)
     }
 
     fn advance_slice(&mut self) {
@@ -201,9 +202,8 @@ impl TwapCmd {
             "jitter must be between 0 and 100"
         );
 
-        let interval_secs = self.duration / self.slices as u64;
         anyhow::ensure!(
-            interval_secs >= 1,
+            self.interval_secs() >= 1,
             "duration too short for {} slices (need at least {} seconds)",
             self.slices,
             self.slices
@@ -214,12 +214,7 @@ impl TwapCmd {
         let market = resolve_market(&client, &self.asset).await?;
         let resolved = resolve_asset_for_subscription(&client, &self.asset).await?;
 
-        let core = match self.chain {
-            Chain::Mainnet => hypercore::mainnet(),
-            Chain::Testnet => hypercore::testnet(),
-        };
-
-        let mut ws = core.websocket();
+        let mut ws = client.websocket();
         ws.subscribe(Subscription::Bbo {
             coin: resolved.coin.clone(),
         });
@@ -230,7 +225,6 @@ impl TwapCmd {
         }
 
         let randomize_frac = self.randomize / Decimal::ONE_HUNDRED;
-        let jitter_frac = self.jitter / Decimal::ONE_HUNDRED;
         let slippage_mult = self.slippage_pct / Decimal::ONE_HUNDRED;
 
         let slice_sizes =
@@ -248,8 +242,6 @@ impl TwapCmd {
                 market.index,
                 &mut state,
                 &mut ws,
-                interval_secs,
-                jitter_frac,
                 slippage_mult,
             )
             .await
@@ -263,12 +255,9 @@ impl TwapCmd {
         asset: usize,
         state: &mut TwapState,
         ws: &mut (impl futures::Stream<Item = Event> + Unpin),
-        interval_secs: u64,
-        jitter_frac: Decimal,
         slippage_mult: Decimal,
     ) -> anyhow::Result<()> {
-        let mut ticker = new_ticker(interval_secs, jitter_frac);
-        ticker.tick().await;
+        let mut ticker = self.ticker();
 
         eprintln!("Connecting to {} BBO feed...", self.asset);
 
@@ -292,7 +281,7 @@ impl TwapCmd {
                             "Starting stealth TWAP: {} {} {} in {} slices over {} (~{}s between)",
                             self.side, self.size, self.asset,
                             self.slices, format_duration(Duration::from_secs(self.duration)),
-                            interval_secs,
+                            self.interval_secs(),
                         );
                         println!("Signer: {}", signer.address());
                         println!("Slippage: {}% | Book: {}", self.slippage_pct, state.book_str());
@@ -342,8 +331,7 @@ impl TwapCmd {
                         break;
                     }
 
-                    ticker = new_ticker(interval_secs, jitter_frac);
-                    ticker.tick().await;
+                    ticker = self.ticker();
                 }
             }
         }
@@ -361,10 +349,7 @@ impl TwapCmd {
         state: &mut TwapState,
         ws: &mut (impl futures::Stream<Item = Event> + Unpin),
     ) -> anyhow::Result<()> {
-        let interval_secs = self.duration / self.slices as u64;
-        let jitter_frac = self.jitter / Decimal::ONE_HUNDRED;
-        let mut ticker = new_ticker(interval_secs, jitter_frac);
-        ticker.tick().await;
+        let mut ticker = self.ticker();
 
         let mut slice_started = false;
 
@@ -439,7 +424,7 @@ impl TwapCmd {
                             "Starting quote TWAP: {} {} {} in {} slices over {} (~{}s between)",
                             self.side, self.size, self.asset,
                             self.slices, format_duration(Duration::from_secs(self.duration)),
-                            interval_secs,
+                            self.interval_secs(),
                         );
                         println!("Signer: {}", signer.address());
                         println!("Mode: ALO (maker-only) | Book: {}", state.book_str());
@@ -458,8 +443,7 @@ impl TwapCmd {
                     state.throttle().await;
                     self.place_quote(client, signer, asset, state, px).await?;
 
-                    ticker = new_ticker(interval_secs, jitter_frac);
-                    ticker.tick().await;
+                    ticker = self.ticker();
                 }
             }
         }
@@ -475,6 +459,17 @@ impl TwapCmd {
         println!();
         println!("Quote TWAP complete. Total filled: {}", state.filled_total);
         Ok(())
+    }
+
+    /// Seconds between slices before jitter.
+    fn interval_secs(&self) -> u64 {
+        self.duration / self.slices as u64
+    }
+
+    /// A fresh ticker whose first tick is one jittered interval from now.
+    fn ticker(&self) -> Interval {
+        let period = jittered_duration(self.interval_secs(), self.jitter / Decimal::ONE_HUNDRED);
+        interval_at(Instant::now() + period, period)
     }
 
     fn make_order(
@@ -574,10 +569,6 @@ fn nonce() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64
-}
-
-fn new_ticker(base_secs: u64, jitter_frac: Decimal) -> Interval {
-    interval(jittered_duration(base_secs, jitter_frac))
 }
 
 fn jittered_duration(base_secs: u64, jitter_frac: Decimal) -> Duration {
