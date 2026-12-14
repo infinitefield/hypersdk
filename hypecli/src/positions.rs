@@ -88,11 +88,9 @@ impl PositionsCmd {
             .asset_positions
             .into_iter()
             .filter(|p| {
-                if let Some(ref coin) = self.coin {
-                    p.position.coin.eq_ignore_ascii_case(coin)
-                } else {
-                    true
-                }
+                self.coin
+                    .as_deref()
+                    .is_none_or(|coin| p.position.coin.eq_ignore_ascii_case(coin))
             })
             .collect();
 
@@ -143,11 +141,10 @@ impl PositionsCmd {
             if let Some(liq_px) = p.liquidation_px {
                 println!("  LiquidationPx:  {}", liq_px);
             }
-            let lev_type = match p.leverage.leverage_type {
-                hypersdk::hypercore::types::LeverageType::Cross => "cross",
-                hypersdk::hypercore::types::LeverageType::Isolated => "isolated",
-            };
-            println!("  Leverage:       {}x ({})", p.leverage.value, lev_type);
+            println!(
+                "  Leverage:       {}x ({})",
+                p.leverage.value, p.leverage.leverage_type
+            );
             println!(
                 "  Funding:        all_time={} since_open={} since_change={}",
                 p.cum_funding.all_time, p.cum_funding.since_open, p.cum_funding.since_change
@@ -208,10 +205,6 @@ impl PositionsCmd {
             .iter()
             .map(|p| {
                 let lev_val = p.position.leverage.value;
-                let lev_type_str = match p.position.leverage.leverage_type {
-                    hypersdk::hypercore::types::LeverageType::Cross => "cross",
-                    hypersdk::hypercore::types::LeverageType::Isolated => "isolated",
-                };
                 PositionOutput {
                     coin: p.position.coin.clone(),
                     size: p.position.szi,
@@ -227,7 +220,7 @@ impl PositionsCmd {
                     liquidation_px: p.position.liquidation_px,
                     margin_used: p.position.margin_used,
                     leverage: LeverageOutput {
-                        r#type: lev_type_str.to_string(),
+                        r#type: p.position.leverage.leverage_type.to_string(),
                         value: lev_val,
                     },
                     cum_funding: CumFundingOutput {
