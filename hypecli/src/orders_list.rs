@@ -5,22 +5,12 @@
 
 use std::io::Write;
 
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Args, Subcommand};
 use hypercore::types::OrderUpdate;
 use hypersdk::{Address, Decimal, hypercore};
 use serde::Serialize;
 
-/// Output format for order/fill data.
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
-pub enum OutputFormat {
-    /// Human-readable formatted output
-    #[default]
-    Pretty,
-    /// Tab-aligned table output
-    Table,
-    /// JSON output for programmatic consumption
-    Json,
-}
+use crate::utils::OutputFormat;
 
 /// Serializable fill data for JSON output.
 #[derive(Serialize)]

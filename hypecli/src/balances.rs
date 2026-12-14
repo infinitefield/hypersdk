@@ -4,22 +4,12 @@
 
 use std::io::{Write, stdout};
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 use hypersdk::{Address, hypercore};
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-/// Output format for balance data.
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
-pub enum OutputFormat {
-    /// Human-readable formatted output
-    #[default]
-    Pretty,
-    /// Tab-aligned table output
-    Table,
-    /// JSON output for programmatic consumption
-    Json,
-}
+use crate::utils::OutputFormat;
 
 /// Serializable balance data for JSON output.
 #[derive(Serialize)]

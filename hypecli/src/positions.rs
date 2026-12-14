@@ -4,21 +4,11 @@
 
 use std::io::Write;
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 use hypersdk::{Address, Decimal, hypercore};
 use serde::Serialize;
 
-/// Output format for position data.
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
-pub enum OutputFormat {
-    /// Human-readable formatted output
-    #[default]
-    Pretty,
-    /// Tab-aligned table output
-    Table,
-    /// JSON output for programmatic consumption
-    Json,
-}
+use crate::utils::OutputFormat;
 
 /// Serializable position data for JSON output.
 #[derive(Serialize)]
