@@ -1,0 +1,8 @@
+# Every timer and sleep outside tests, with what it is for. Kept by `depgraph timers`.
+# path | function | call#n | kind | reason
+# kinds: poll, retry, debounce, deadline, outside, ui, pace, compat
+
+hypecli/src/twap.rs | throttle | sleep#1 | pace | keeps at least 60 ms between order requests
+hypecli/src/twap.rs | ticker | interval_at#1 | pace | spaces TWAP slices at the jittered interval
+src/hypercore/ws.rs | connection | interval#1 | pace | keepalive ping every 5s; missed pongs are a deadline on the server
+src/hypercore/ws.rs | connection | sleep#1 | retry | reconnect backoff, 500ms doubling to 5s
