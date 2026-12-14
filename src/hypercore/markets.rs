@@ -67,7 +67,7 @@ pub async fn spot_tokens(
 ) -> anyhow::Result<Vec<SpotToken>> {
     let data = raw_spot_markets(core_url, client).await?;
 
-    let spot_tokens: Vec<_> = data.tokens.iter().cloned().map(SpotToken::from).collect();
+    let spot_tokens: Vec<_> = data.tokens.into_iter().map(SpotToken::from).collect();
     Ok(spot_tokens)
 }
 
@@ -103,7 +103,7 @@ pub async fn spot_markets(
     let data = raw_spot_markets(core_url, client).await?;
     let mut markets = Vec::with_capacity(data.universe.len());
 
-    let spot_tokens: Vec<_> = data.tokens.iter().cloned().map(SpotToken::from).collect();
+    let spot_tokens: Vec<_> = data.tokens.into_iter().map(SpotToken::from).collect();
 
     for item in data.universe {
         // Match by the token's `index` field, NOT its position in the `tokens`

@@ -804,11 +804,8 @@ impl PriceTick {
     /// Example: round() rounds price to nearest valid tick.
     /// See the PriceTick documentation for rounding details.
     pub fn round(&self, price: Decimal) -> Option<Decimal> {
-        let tick = self.tick_for(price)?;
         // Use MidpointTowardZero strategy (round half dow)
-        let rounded =
-            (price / tick).round_dp_with_strategy(0, RoundingStrategy::MidpointTowardZero) * tick;
-        Some(rounded)
+        self.round_with(price, RoundingStrategy::MidpointTowardZero)
     }
 
     /// Rounds a price to the nearest valid tick based on order side and aggressiveness.
@@ -864,7 +861,6 @@ impl PriceTick {
     /// - [`round`](Self::round): Neutral rounding (midpoint toward zero)
     /// - [`tick_for`](Self::tick_for): Get the tick size for a given price
     pub fn round_by_side(&self, side: Side, price: Decimal, conservative: bool) -> Option<Decimal> {
-        let tick = self.tick_for(price)?;
         let strategy = match (side, conservative) {
             (Side::Ask, true) | (Side::Bid, false) => {
                 // Round up: higher price for asks (safer), higher price for bids (aggressive)
@@ -875,8 +871,13 @@ impl PriceTick {
                 RoundingStrategy::ToNegativeInfinity
             }
         };
-        let rounded = (price / tick).round_dp_with_strategy(0, strategy) * tick;
-        Some(rounded)
+        self.round_with(price, strategy)
+    }
+
+    /// Rounds `price` to a whole number of ticks using `strategy`.
+    fn round_with(&self, price: Decimal, strategy: RoundingStrategy) -> Option<Decimal> {
+        let tick = self.tick_for(price)?;
+        Some((price / tick).round_dp_with_strategy(0, strategy) * tick)
     }
 }
 
