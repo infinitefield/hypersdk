@@ -6915,6 +6915,169 @@ mod tests {
         );
     }
 
+    #[test]
+    fn time_in_force_wire_values() {
+        let cases = [
+            (TimeInForce::Alo, "Alo"),
+            (TimeInForce::Ioc, "Ioc"),
+            (TimeInForce::Gtc, "Gtc"),
+            (TimeInForce::FrontendMarket, "FrontendMarket"),
+            (TimeInForce::LiquidationMarket, "LiquidationMarket"),
+        ];
+        for (tif, wire) in cases {
+            assert_eq!(serde_json::to_value(tif).unwrap(), wire);
+            assert_eq!(
+                rmp_serde::to_vec_named(&tif).unwrap(),
+                rmp_serde::to_vec_named(wire).unwrap()
+            );
+            let parsed: TimeInForce = serde_json::from_value(wire.into()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+            let parsed: TimeInForce =
+                rmp_serde::from_slice(&rmp_serde::to_vec_named(wire).unwrap()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn user_liquidation_field_names() {
+        let json = serde_json::json!({
+            "lid": 7,
+            "liquidator": "0x0000000000000000000000000000000000000001",
+            "liquidated_user": "0x0000000000000000000000000000000000000002",
+            "liquidated_ntl_pos": "1.5",
+            "liquidated_account_value": "2.5",
+        });
+        let liquidation: UserLiquidation = serde_json::from_value(json.clone()).unwrap();
+        let mut keys: Vec<_> = serde_json::to_value(&liquidation)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "lid",
+                "liquidated_account_value",
+                "liquidated_ntl_pos",
+                "liquidated_user",
+                "liquidator"
+            ]
+        );
+    }
+
+    #[test]
+    fn candle_interval_from_str_every_variant() {
+        let cases = [
+            ("1m", CandleInterval::OneMinute),
+            ("3m", CandleInterval::ThreeMinutes),
+            ("5m", CandleInterval::FiveMinutes),
+            ("15m", CandleInterval::FifteenMinutes),
+            ("30m", CandleInterval::ThirtyMinutes),
+            ("1h", CandleInterval::OneHour),
+            ("2h", CandleInterval::TwoHours),
+            ("4h", CandleInterval::FourHours),
+            ("8h", CandleInterval::EightHours),
+            ("12h", CandleInterval::TwelveHours),
+            ("1d", CandleInterval::OneDay),
+            ("3d", CandleInterval::ThreeDays),
+            ("1w", CandleInterval::OneWeek),
+            ("1M", CandleInterval::OneMonth),
+        ];
+        for (s, interval) in cases {
+            assert_eq!(s.parse::<CandleInterval>().unwrap(), interval);
+            assert_eq!(interval.to_string(), s);
+        }
+        for invalid in ["", "1y", "1H", "OneMinute"] {
+            assert_eq!(
+                invalid.parse::<CandleInterval>().unwrap_err().to_string(),
+                format!("Invalid candle interval: {invalid}")
+            );
+        }
+    }
+
+    /// Pins the field names of every `Incoming` struct variant with a multiword field.
+    #[test]
+    fn incoming_struct_variant_field_names() {
+        let user = "0x0000000000000000000000000000000000000001";
+        let margin = serde_json::json!({
+            "accountValue": "1",
+            "totalNtlPos": "0",
+            "totalRawUsd": "1",
+            "totalMarginUsed": "0",
+        });
+        let clearinghouse = serde_json::json!({
+            "marginSummary": margin,
+            "crossMarginSummary": margin,
+            "crossMaintenanceMarginUsed": "0",
+            "withdrawable": "1",
+            "assetPositions": [],
+            "time": 1,
+        });
+        let cases = [
+            (
+                "userFills",
+                serde_json::json!({"isSnapshot": true, "user": user, "fills": []}),
+            ),
+            (
+                "userHistoricalOrders",
+                serde_json::json!({"isSnapshot": true, "user": user, "orderHistory": []}),
+            ),
+            (
+                "clearinghouseState",
+                serde_json::json!({"dex": "", "user": user, "clearinghouseState": clearinghouse}),
+            ),
+            (
+                "allDexsClearinghouseState",
+                serde_json::json!({"user": user, "clearinghouseStates": [["", clearinghouse]]}),
+            ),
+            (
+                "spotState",
+                serde_json::json!({"user": user, "spotState": {"balances": []}}),
+            ),
+            (
+                "twapStates",
+                serde_json::json!({"dex": "", "user": user, "states": []}),
+            ),
+            (
+                "userFundings",
+                serde_json::json!({"isSnapshot": true, "user": user, "fundings": []}),
+            ),
+            (
+                "userNonFundingLedgerUpdates",
+                serde_json::json!({"isSnapshot": true, "user": user, "updates": []}),
+            ),
+        ];
+        for (channel, data) in cases {
+            let frame = serde_json::json!({"channel": channel, "data": data});
+            let incoming: Incoming = serde_json::from_value(frame).unwrap();
+            let out = serde_json::to_value(&incoming).unwrap();
+            assert_eq!(out["channel"], channel);
+            let mut got: Vec<_> = out["data"].as_object().unwrap().keys().cloned().collect();
+            let mut want: Vec<_> = data.as_object().unwrap().keys().cloned().collect();
+            got.sort();
+            want.sort();
+            assert_eq!(got, want, "{channel}");
+        }
+
+        let aliased = serde_json::json!({
+            "channel": "userNonFundingLedgerUpdates",
+            "data": {"user": user, "nonFundingLedgerUpdates": [{"x": 1}]},
+        });
+        let Incoming::UserNonFundingLedgerUpdates {
+            is_snapshot,
+            updates,
+            ..
+        } = serde_json::from_value(aliased).unwrap()
+        else {
+            panic!("expected userNonFundingLedgerUpdates");
+        };
+        assert!(!is_snapshot);
+        assert_eq!(updates.len(), 1);
+    }
+
     #[cfg(feature = "http")]
     mod info_request_serialization {
         use alloy::primitives::address;
@@ -7523,6 +7686,60 @@ mod tests {
             assert_json(
                 InfoRequest::OpenOrders { user: USER },
                 serde_json::json!({"type": "openOrders", "user": "0x0000000000000000000000000000000000001234"}),
+            );
+        }
+
+        #[test]
+        fn user_non_funding_ledger_updates_with_end_time() {
+            assert_json(
+                InfoRequest::UserNonFundingLedgerUpdates {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: Some(2000),
+                },
+                serde_json::json!({"type": "userNonFundingLedgerUpdates", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000, "endTime": 2000}),
+            );
+        }
+
+        #[test]
+        fn user_borrow_lend_interest() {
+            assert_json(
+                InfoRequest::UserBorrowLendInterest {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: None,
+                },
+                serde_json::json!({"type": "userBorrowLendInterest", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000}),
+            );
+            assert_json(
+                InfoRequest::UserBorrowLendInterest {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: Some(2000),
+                },
+                serde_json::json!({"type": "userBorrowLendInterest", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000, "endTime": 2000}),
+            );
+        }
+
+        #[test]
+        fn user_twap_slice_fills_by_time() {
+            assert_json(
+                InfoRequest::UserTwapSliceFillsByTime {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: None,
+                    aggregate_by_time: None,
+                },
+                serde_json::json!({"type": "userTwapSliceFillsByTime", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000}),
+            );
+            assert_json(
+                InfoRequest::UserTwapSliceFillsByTime {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: Some(2000),
+                    aggregate_by_time: Some(true),
+                },
+                serde_json::json!({"type": "userTwapSliceFillsByTime", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000, "endTime": 2000, "aggregateByTime": true}),
             );
         }
     }
