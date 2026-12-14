@@ -628,8 +628,8 @@ pub struct SetFeeRecipient {
     pub dex: String,
     /// Address receiving the fees.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub fee_recipient: Address,
 }
@@ -654,8 +654,8 @@ pub struct SubDeployerInput {
     pub variant: SubDeployerPermission,
     /// The sub-deployer.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub user: Address,
     /// `true` adds the sub-deployer to the authorized set, `false` removes it.
@@ -686,8 +686,8 @@ pub enum Hip3StarOperation {
     /// Apply an operation to one user of the venue, sent as `{"proxy": [user, operation]}`.
     Proxy(
         #[serde(
-            serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-            deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+            serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+            deserialize_with = "crate::hypercore::utils::deserialize_from_str"
         )]
         Address,
         Hip3StarProxyOperation,
@@ -747,8 +747,8 @@ pub struct Hip3StarCancelAll {
 pub struct Hip3StarSendAsset {
     /// Account on the same venue receiving the collateral.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     /// Amount of the venue's collateral token.

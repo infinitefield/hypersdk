@@ -6,6 +6,8 @@
 //! - EIP-712 typed data generation
 //! - Solidity struct definitions for EIP-712 signing
 
+use std::{fmt, str::FromStr};
+
 use alloy::{
     dyn_abi::{Eip712Types, PropertyDef, Resolver, TypedData},
     primitives::{Address, B256, U256, keccak256},
@@ -170,21 +172,24 @@ pub(super) mod oid_or_cloid {
     }
 }
 
-/// Serializes a cloid (B128) as a hex string.
-pub(super) fn serialize_cloid_as_hex<S>(value: &Cloid, serializer: S) -> Result<S::Ok, S::Error>
+/// Serializes a value as `0x`-prefixed lowercase hex (`{:#x}`).
+pub(super) fn serialize_lower_hex<T, S>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
 where
+    T: fmt::LowerHex,
     S: Serializer,
 {
     serializer.serialize_str(&format!("{:#x}", value))
 }
 
-/// Deserializes a cloid (B128) from a hex string.
-pub(super) fn deserialize_cloid_from_hex<'de, D>(deserializer: D) -> Result<Cloid, D::Error>
+/// Deserializes a value from a string through its `FromStr` impl.
+pub(super) fn deserialize_from_str<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
+    T: FromStr,
+    T::Err: fmt::Display,
     D: Deserializer<'de>,
 {
     let s = String::deserialize(deserializer)?;
-    s.parse::<Cloid>().map_err(serde::de::Error::custom)
+    s.parse::<T>().map_err(serde::de::Error::custom)
 }
 
 /// Returns `true` if the cloid is zero (used for `skip_serializing_if`).
@@ -193,33 +198,6 @@ where
 /// to match the Python SDK and server-side hashing behavior.
 pub(super) fn is_cloid_zero(value: &Cloid) -> bool {
     value.is_zero()
-}
-
-/// Serializes a non-zero cloid as a hex string (same as `serialize_cloid_as_hex`).
-///
-/// This is used in combination with `skip_serializing_if = "is_cloid_zero"` so this
-/// function is only called for non-zero cloids.
-pub(super) fn serialize_cloid_option<S>(value: &Cloid, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serialize_cloid_as_hex(value, serializer)
-}
-
-/// Deserializes a cloid from a hex string, defaulting to zero if absent.
-pub(super) fn deserialize_cloid_option<'de, D>(deserializer: D) -> Result<Cloid, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    deserialize_cloid_from_hex(deserializer)
-}
-
-/// Serializes an address as a hex string.
-pub(super) fn serialize_address_as_hex<S>(value: &Address, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.serialize_str(&format!("{:#x}", value))
 }
 
 /// Serializes an optional address as a lowercase hex string, or `null` when absent.
@@ -231,7 +209,7 @@ where
     S: Serializer,
 {
     match value {
-        Some(address) => serialize_address_as_hex(address, serializer),
+        Some(address) => serialize_lower_hex(address, serializer),
         None => serializer.serialize_none(),
     }
 }
@@ -268,15 +246,6 @@ where
     }
 }
 
-/// Deserializes an address from a hex string.
-pub(super) fn deserialize_address_from_hex<'de, D>(deserializer: D) -> Result<Address, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let s = String::deserialize(deserializer)?;
-    s.parse::<Address>().map_err(serde::de::Error::custom)
-}
-
 /// Deserializes an optional address from a hex string or `null`, including in MessagePack.
 pub(super) fn deserialize_option_address_from_hex<'de, D>(
     deserializer: D,
@@ -291,14 +260,6 @@ where
             .map_err(serde::de::Error::custom),
         None => Ok(None),
     }
-}
-
-/// Serializes a U256 value as a hex string.
-pub(super) fn serialize_as_hex<S>(value: &U256, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.serialize_str(&format!("{:#x}", value))
 }
 
 /// Serializes SignersConfig as a JSON string, or "null" if authorized_users is empty.

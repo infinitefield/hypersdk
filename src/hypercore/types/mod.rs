@@ -2710,8 +2710,8 @@ pub struct Builder {
     /// Builder address.
     #[serde(rename = "b")]
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub builder_address: Address,
     /// Builder fee in tenths of basis points.
@@ -2803,8 +2803,8 @@ pub struct OrderRequest {
     /// to match the server's hashing behavior (consistent with the Python SDK).
     #[serde(rename = "c")]
     #[serde(
-        serialize_with = "super::utils::serialize_cloid_option",
-        deserialize_with = "super::utils::deserialize_cloid_option",
+        serialize_with = "super::utils::serialize_lower_hex",
+        deserialize_with = "super::utils::deserialize_from_str",
         skip_serializing_if = "super::utils::is_cloid_zero",
         default
     )]
@@ -4421,12 +4421,12 @@ pub struct SpotState {
 #[serde_as]
 pub struct Signature {
     #[serde(
-        serialize_with = "super::utils::serialize_as_hex",
+        serialize_with = "super::utils::serialize_lower_hex",
         deserialize_with = "super::utils::deserialize_from_hex"
     )]
     pub r: U256,
     #[serde(
-        serialize_with = "super::utils::serialize_as_hex",
+        serialize_with = "super::utils::serialize_lower_hex",
         deserialize_with = "super::utils::deserialize_from_hex"
     )]
     pub s: U256,

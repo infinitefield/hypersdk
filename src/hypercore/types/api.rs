@@ -701,8 +701,8 @@ pub struct UsdSendAction {
     pub hyperliquid_chain: Chain,
     /// The destination address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     /// The amount.
@@ -757,8 +757,8 @@ pub struct SpotSendAction {
     pub hyperliquid_chain: Chain,
     /// The destination address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     /// Token
@@ -784,8 +784,8 @@ pub struct SendAssetAction {
     pub hyperliquid_chain: Chain,
     /// The destination address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     /// Source DEX, can be empty
@@ -816,8 +816,8 @@ pub struct SendAssetAction {
 pub struct AgentSendAssetAction {
     /// The destination address (must equal the source address).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     /// Source DEX, empty string for the default USDC perp DEX or "spot" for spot.
@@ -849,8 +849,8 @@ pub struct ApproveAgent {
     pub hyperliquid_chain: Chain,
     /// The agent address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub agent_address: Address,
     /// Agent name.
@@ -960,8 +960,8 @@ pub struct UpdateLeverage {
 pub struct VaultTransfer {
     /// The vault address to deposit into or withdraw from.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub vault_address: Address,
     /// `true` for deposit, `false` for withdrawal.
@@ -1107,8 +1107,8 @@ pub struct UserDexAbstractionAction {
     pub hyperliquid_chain: Chain,
     /// The user address to enable/disable DEX abstraction for (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub user: Address,
     /// `true` to enable, `false` to disable DEX abstraction.
@@ -1133,8 +1133,8 @@ pub struct UserSetAbstractionAction {
     pub hyperliquid_chain: Chain,
     /// The user address to set the abstraction mode for (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub user: Address,
     /// The abstraction mode (e.g., Standard, UnifiedAccount, PortfolioMargin).
@@ -1416,8 +1416,8 @@ pub struct Withdraw3Action {
     pub signature_chain_id: String,
     pub hyperliquid_chain: Chain,
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     #[serde(with = "rust_decimal::serde::str")]
@@ -1484,8 +1484,8 @@ pub struct TokenDelegateAction {
     pub hyperliquid_chain: Chain,
     /// Validator address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub validator: Address,
     /// Amount in wei of native token.
@@ -1654,8 +1654,8 @@ pub enum BorrowLendOperation {
 pub struct SubAccountModify {
     /// The sub-account to rename.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub sub_account_user: Address,
     /// New display name, 1 to 16 characters.
@@ -1668,8 +1668,8 @@ pub struct SubAccountModify {
 pub struct SubAccountTransfer {
     /// The sub-account on the other side of the transfer.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub sub_account_user: Address,
     /// `true` moves funds into the sub-account, `false` moves them back out.
@@ -1684,8 +1684,8 @@ pub struct SubAccountTransfer {
 pub struct SubAccountSpotTransfer {
     /// The sub-account on the other side of the transfer.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub sub_account_user: Address,
     /// `true` moves funds into the sub-account, `false` moves them back out.
@@ -1717,8 +1717,8 @@ pub struct CreateVault {
 pub struct VaultModify {
     /// The vault to change.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub vault_address: Address,
     /// Whether new deposits are accepted. `None` leaves it unchanged.
@@ -1734,8 +1734,8 @@ pub struct VaultModify {
 pub struct VaultDistribute {
     /// The vault distributing.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub vault_address: Address,
     /// Amount in 1e-6 USDC units. `0` closes the vault.
@@ -1838,8 +1838,8 @@ pub struct ValidatorProfile {
     pub commission_bps: u64,
     /// Address authorized to sign consensus messages.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub signer: Address,
 }
@@ -1890,8 +1890,8 @@ pub struct LinkStakingUserAction {
     pub hyperliquid_chain: Chain,
     /// The account on the other side of the link (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub user: Address,
     /// `false` proposes the link, `true` accepts it.
@@ -1913,8 +1913,8 @@ pub struct StakingLinkDisableTradingUserAction {
     pub hyperliquid_chain: Chain,
     /// The trading account to unlink (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub trading_user: Address,
     /// Request nonce (timestamp in ms).
@@ -1933,8 +1933,8 @@ pub struct UserPortfolioMarginAction {
     pub hyperliquid_chain: Chain,
     /// The account to change (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub user: Address,
     /// `true` enables portfolio margin.
