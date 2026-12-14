@@ -2407,6 +2407,24 @@ mod tests {
         meta: &'static str,
         sub_accounts: &'static str,
     ) {
+        serve_info_fixtures(
+            listener,
+            vec![
+                ("spotMeta", spot_meta),
+                ("meta", meta),
+                ("subAccounts", sub_accounts),
+            ],
+        )
+        .await
+    }
+
+    /// Answers `/info` with the payload listed for the request's `type`, one request per
+    /// connection.
+    #[cfg(feature = "http")]
+    async fn serve_info_fixtures(
+        listener: tokio::net::TcpListener,
+        fixtures: Vec<(&'static str, &'static str)>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         loop {
@@ -2432,12 +2450,12 @@ mod tests {
                 }
             };
             let request: serde_json::Value = serde_json::from_str(&body).unwrap();
-            let payload = match request["type"].as_str() {
-                Some("spotMeta") => spot_meta,
-                Some("meta") => meta,
-                Some("subAccounts") => sub_accounts,
-                other => panic!("unexpected info request: {other:?}"),
-            };
+            let kind = request["type"].as_str();
+            let payload = fixtures
+                .iter()
+                .find(|(name, _)| Some(*name) == kind)
+                .map(|(_, payload)| *payload)
+                .unwrap_or_else(|| panic!("unexpected info request: {kind:?}"));
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                 payload.len()
@@ -2502,6 +2520,110 @@ mod tests {
         assert_eq!(markets.len(), 1);
         assert_eq!(markets[0].collateral.index, 1);
         assert_eq!(markets[0].collateral.name, "USDX");
+    }
+
+    #[cfg(feature = "http")]
+    async fn serve_outcome_meta(payload: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(serve_info_fixtures(
+            listener,
+            vec![("outcomeMeta", payload)],
+        ));
+        url
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
+    async fn outcome_meta_parses_optional_and_missing_fields() {
+        let full = r#"{
+            "outcomes": [
+                {
+                    "outcome": 1472,
+                    "name": "template fallback",
+                    "description": "other",
+                    "sideSpecs": [{"name": "Yes"}, {"name": "No"}],
+                    "quoteToken": "USDC",
+                    "venue": "out",
+                    "deployerFeeScale": "0.25",
+                    "unknownField": 1
+                },
+                {
+                    "outcome": 3,
+                    "name": "Recurring",
+                    "description": "class:priceBinary|underlying:BTC|expiry:20260506-0600|targetPrice:80930|period:1d",
+                    "sideSpecs": []
+                }
+            ],
+            "questions": [
+                {
+                    "question": 1,
+                    "name": "What will Hypurr eat?",
+                    "description": "Food journal.",
+                    "fallbackOutcome": 13,
+                    "namedOutcomes": [10, 11],
+                    "settledNamedOutcomes": [10]
+                },
+                {
+                    "question": 2,
+                    "name": "Bare",
+                    "description": ""
+                }
+            ]
+        }"#;
+
+        let url = serve_outcome_meta(full).await;
+        let meta = outcome_meta(url, reqwest::Client::new()).await.unwrap();
+
+        assert_eq!(meta.outcomes.len(), 2);
+        let first = &meta.outcomes[0];
+        assert_eq!(first.outcome, 1472);
+        assert_eq!(first.name, "template fallback");
+        assert_eq!(first.description, "other");
+        assert_eq!(
+            first.side_specs,
+            [
+                OutcomeSideSpec { name: "Yes".into() },
+                OutcomeSideSpec { name: "No".into() },
+            ]
+        );
+        assert_eq!(first.quote_token.as_deref(), Some("USDC"));
+        assert_eq!(first.venue.as_deref(), Some("out"));
+        assert_eq!(first.deployer_fee_scale, Some(Decimal::new(25, 2)));
+        let second = &meta.outcomes[1];
+        assert_eq!(second.outcome, 3);
+        assert!(second.side_specs.is_empty());
+        assert_eq!(second.quote_token, None);
+        assert_eq!(second.venue, None);
+        assert_eq!(second.deployer_fee_scale, None);
+
+        assert_eq!(meta.questions.len(), 2);
+        let first = &meta.questions[0];
+        assert_eq!(first.question, 1);
+        assert_eq!(first.name, "What will Hypurr eat?");
+        assert_eq!(first.description, "Food journal.");
+        assert_eq!(first.fallback_outcome, Some(13));
+        assert_eq!(first.named_outcomes, [10, 11]);
+        assert_eq!(first.settled_named_outcomes, [10]);
+        let second = &meta.questions[1];
+        assert_eq!(second.question, 2);
+        assert_eq!(second.name, "Bare");
+        assert_eq!(second.description, "");
+        assert_eq!(second.fallback_outcome, None);
+        assert!(second.named_outcomes.is_empty());
+        assert!(second.settled_named_outcomes.is_empty());
+
+        // Both top-level lists default to empty when the response leaves them out.
+        let url = serve_outcome_meta("{}").await;
+        let meta = outcome_meta(url, reqwest::Client::new()).await.unwrap();
+        assert!(meta.outcomes.is_empty());
+        assert!(meta.questions.is_empty());
+
+        // `sideSpecs` is required on every outcome.
+        let url =
+            serve_outcome_meta(r#"{"outcomes": [{"outcome": 1, "name": "", "description": ""}]}"#)
+                .await;
+        assert!(outcome_meta(url, reqwest::Client::new()).await.is_err());
     }
 
     #[cfg(feature = "http")]
