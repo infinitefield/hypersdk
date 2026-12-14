@@ -1106,23 +1106,10 @@ impl std::str::FromStr for CandleInterval {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "1m" => Ok(Self::OneMinute),
-            "3m" => Ok(Self::ThreeMinutes),
-            "5m" => Ok(Self::FiveMinutes),
-            "15m" => Ok(Self::FifteenMinutes),
-            "30m" => Ok(Self::ThirtyMinutes),
-            "1h" => Ok(Self::OneHour),
-            "2h" => Ok(Self::TwoHours),
-            "4h" => Ok(Self::FourHours),
-            "8h" => Ok(Self::EightHours),
-            "12h" => Ok(Self::TwelveHours),
-            "1d" => Ok(Self::OneDay),
-            "3d" => Ok(Self::ThreeDays),
-            "1w" => Ok(Self::OneWeek),
-            "1M" => Ok(Self::OneMonth),
-            _ => anyhow::bail!("Invalid candle interval: {}", s),
-        }
+        use serde::de::{IntoDeserializer, value::Error};
+
+        Self::deserialize(IntoDeserializer::<Error>::into_deserializer(s))
+            .map_err(|_| anyhow::anyhow!("Invalid candle interval: {}", s))
     }
 }
 
@@ -1403,79 +1390,61 @@ pub struct L2Level {
 /// Direction of a user fill.
 ///
 /// These values are serialized and deserialized using Hyperliquid's wire strings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, derive_more::Display)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FillDirection {
     /// Opening a long position.
     #[serde(rename = "Open Long")]
-    #[display("Open Long")]
     OpenLong,
     /// Opening a short position.
     #[serde(rename = "Open Short")]
-    #[display("Open Short")]
     OpenShort,
     /// Closing a long position.
     #[serde(rename = "Close Long")]
-    #[display("Close Long")]
     CloseLong,
     /// Closing a short position.
     #[serde(rename = "Close Short")]
-    #[display("Close Short")]
     CloseShort,
     /// Flipping from long to short.
     #[serde(rename = "Long > Short")]
-    #[display("Long > Short")]
     LongToShort,
     /// Flipping from short to long.
     #[serde(rename = "Short > Long")]
-    #[display("Short > Long")]
     ShortToLong,
     /// Cross-margin long liquidation.
     #[serde(rename = "Liquidated Cross Long")]
-    #[display("Liquidated Cross Long")]
     LiquidatedCrossLong,
     /// Cross-margin short liquidation.
     #[serde(rename = "Liquidated Cross Short")]
-    #[display("Liquidated Cross Short")]
     LiquidatedCrossShort,
     /// Isolated-margin long liquidation.
     #[serde(rename = "Liquidated Isolated Long")]
-    #[display("Liquidated Isolated Long")]
     LiquidatedIsolatedLong,
     /// Isolated-margin short liquidation.
     #[serde(rename = "Liquidated Isolated Short")]
-    #[display("Liquidated Isolated Short")]
     LiquidatedIsolatedShort,
     /// Auto-deleveraging event.
     #[serde(rename = "Auto-Deleveraging")]
-    #[display("Auto-Deleveraging")]
     AutoDeleveraging,
     /// Partial borrow liquidation.
     #[serde(rename = "Partial Borrow Liquidation")]
-    #[display("Partial Borrow Liquidation")]
     PartialBorrowLiquidation,
     /// Backstop borrow liquidation.
     #[serde(rename = "Backstop Borrow Liquidation")]
-    #[display("Backstop Borrow Liquidation")]
     BackstopBorrowLiquidation,
     /// Settlement.
     #[serde(rename = "Settlement")]
-    #[display("Settlement")]
     Settlement,
     /// Net child vault position change.
     #[serde(rename = "Net Child Vaults")]
-    #[display("Net Child Vaults")]
     NetChildVaults,
     /// Spot buy.
     #[serde(rename = "Buy")]
-    #[display("Buy")]
     Buy,
     /// Spot sell.
     #[serde(rename = "Sell")]
-    #[display("Sell")]
     Sell,
     /// Automatic spot dust conversion.
     #[serde(rename = "Spot Dust Conversion")]
-    #[display("Spot Dust Conversion")]
     SpotDustConversion,
 }
 
@@ -1503,6 +1472,12 @@ impl FillDirection {
             Self::Sell => "Sell",
             Self::SpotDustConversion => "Spot Dust Conversion",
         }
+    }
+}
+
+impl fmt::Display for FillDirection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
