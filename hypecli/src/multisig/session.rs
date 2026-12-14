@@ -12,13 +12,13 @@ use hypersdk::{
     },
 };
 use indicatif::{ProgressBar, ProgressStyle};
-use iroh::protocol::Router;
+use iroh::{SecretKey, protocol::Router};
 use tokio::{io::AsyncReadExt, signal::ctrl_c, sync::mpsc::unbounded_channel};
 
 use crate::utils;
 
 /// Animation strings for the connecting spinner.
-pub(super) const CONNECTING_STRINGS: &[&str] = &[
+const CONNECTING_STRINGS: &[&str] = &[
     "Connecting",
     "COnnecting",
     "CoNnecting",
@@ -30,6 +30,18 @@ pub(super) const CONNECTING_STRINGS: &[&str] = &[
     "ConnectiNg",
     "ConnectinG",
 ];
+
+/// A spinner shown while the gossip endpoint connects.
+pub(super) fn connecting_spinner() -> ProgressBar {
+    let pb = ProgressBar::new_spinner();
+    pb.enable_steady_tick(Duration::from_millis(100));
+    pb.set_style(
+        ProgressStyle::with_template("{spinner} {msg}")
+            .unwrap()
+            .tick_strings(CONNECTING_STRINGS),
+    );
+    pb
+}
 
 /// Execute a multisig action by collecting signatures from authorized signers.
 ///
@@ -88,7 +100,6 @@ pub(crate) async fn execute_multisig_action(
             &hl,
             multi_sig_addr,
             multisig_config,
-            lead_signer,
             trezor_args,
         )
         .await?;
@@ -133,18 +144,11 @@ async fn collect_remote_signatures(
     hl: &HttpClient,
     multi_sig_addr: Address,
     multisig_config: &hypersdk::hypercore::MultiSigConfig,
-    lead_signer: &(dyn Signer + Send + Sync),
     trezor_args: &crate::trezor::TrezorArgs,
 ) -> anyhow::Result<()> {
-    let key = utils::make_key(lead_signer);
+    let key = SecretKey::generate();
 
-    let pb = ProgressBar::new_spinner();
-    pb.enable_steady_tick(Duration::from_millis(100));
-    pb.set_style(
-        ProgressStyle::with_template("{spinner} {msg}")
-            .unwrap()
-            .tick_strings(CONNECTING_STRINGS),
-    );
+    let pb = connecting_spinner();
 
     let (endpoint, ticket) = utils::start_gossip(key, true).await?;
 
