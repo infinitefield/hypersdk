@@ -16,7 +16,7 @@ use alloy::primitives::Address;
 use clap::{Args, Subcommand, ValueEnum};
 use futures::StreamExt;
 use hypersdk::hypercore::{
-    self, Chain, HttpClient,
+    Chain, HttpClient,
     types::{Incoming, Subscription},
     ws::Event,
 };
@@ -97,49 +97,33 @@ impl TradesCmd {
         let client = HttpClient::new(self.chain);
         let resolved = resolve_asset_for_subscription(&client, &self.asset).await?;
 
-        let core = match self.chain {
-            Chain::Mainnet => hypercore::mainnet(),
-            Chain::Testnet => hypercore::testnet(),
+        let subscription = Subscription::Trades {
+            coin: resolved.coin,
         };
-
-        let mut ws = core.websocket();
-        ws.subscribe(Subscription::Trades {
-            coin: resolved.coin.clone(),
-        });
-
-        eprintln!("Subscribing to {} trades...", self.asset);
-
-        while let Some(event) = ws.next().await {
-            match event {
-                Event::Connected => eprintln!("Connected"),
-                Event::Disconnected => eprintln!("Disconnected, reconnecting..."),
-                Event::Message(msg) => match msg {
-                    Incoming::Trades(trades) => {
-                        for trade in trades {
-                            match self.format {
-                                OutputFormat::Pretty => {
-                                    println!(
-                                        "{} {} {} @ {} (notional: {})",
-                                        trade.coin,
-                                        trade.side,
-                                        trade.sz,
-                                        trade.px,
-                                        trade.notional()
-                                    );
-                                }
-                                OutputFormat::Json => {
-                                    println!("{}", serde_json::to_string(&trade)?);
-                                }
-                            }
+        let banner = format!("Subscribing to {} trades...", self.asset);
+        stream(self.chain, subscription, banner, |msg| {
+            if let Incoming::Trades(trades) = msg {
+                for trade in trades {
+                    match self.format {
+                        OutputFormat::Pretty => {
+                            println!(
+                                "{} {} {} @ {} (notional: {})",
+                                trade.coin,
+                                trade.side,
+                                trade.sz,
+                                trade.px,
+                                trade.notional()
+                            );
+                        }
+                        OutputFormat::Json => {
+                            println!("{}", serde_json::to_string(&trade)?);
                         }
                     }
-                    Incoming::SubscriptionResponse(_) => eprintln!("Subscription confirmed"),
-                    _ => {}
-                },
+                }
             }
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -173,53 +157,39 @@ impl BboCmd {
         let client = HttpClient::new(self.chain);
         let resolved = resolve_asset_for_subscription(&client, &self.asset).await?;
 
-        let core = match self.chain {
-            Chain::Mainnet => hypercore::mainnet(),
-            Chain::Testnet => hypercore::testnet(),
+        let subscription = Subscription::Bbo {
+            coin: resolved.coin,
         };
-
-        let mut ws = core.websocket();
-        ws.subscribe(Subscription::Bbo {
-            coin: resolved.coin.clone(),
-        });
-
-        eprintln!("Subscribing to {} BBO...", self.asset);
-
-        while let Some(event) = ws.next().await {
-            match event {
-                Event::Connected => eprintln!("Connected"),
-                Event::Disconnected => eprintln!("Disconnected, reconnecting..."),
-                Event::Message(msg) => match msg {
-                    Incoming::Bbo(bbo) => match self.format {
-                        OutputFormat::Pretty => {
-                            let bid = bbo
-                                .bid()
-                                .map(|b| format!("{} @ {}", b.sz, b.px))
-                                .unwrap_or_else(|| "-".to_string());
-                            let ask = bbo
-                                .ask()
-                                .map(|a| format!("{} @ {}", a.sz, a.px))
-                                .unwrap_or_else(|| "-".to_string());
-                            let spread = bbo
-                                .spread()
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| "-".to_string());
-                            println!(
-                                "{}: bid {} | ask {} | spread {}",
-                                bbo.coin, bid, ask, spread
-                            );
-                        }
-                        OutputFormat::Json => {
-                            println!("{}", serde_json::to_string(&bbo)?);
-                        }
-                    },
-                    Incoming::SubscriptionResponse(_) => eprintln!("Subscription confirmed"),
-                    _ => {}
-                },
+        let banner = format!("Subscribing to {} BBO...", self.asset);
+        stream(self.chain, subscription, banner, |msg| {
+            if let Incoming::Bbo(bbo) = msg {
+                match self.format {
+                    OutputFormat::Pretty => {
+                        let bid = bbo
+                            .bid()
+                            .map(|b| format!("{} @ {}", b.sz, b.px))
+                            .unwrap_or_else(|| "-".to_string());
+                        let ask = bbo
+                            .ask()
+                            .map(|a| format!("{} @ {}", a.sz, a.px))
+                            .unwrap_or_else(|| "-".to_string());
+                        let spread = bbo
+                            .spread()
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| "-".to_string());
+                        println!(
+                            "{}: bid {} | ask {} | spread {}",
+                            bbo.coin, bid, ask, spread
+                        );
+                    }
+                    OutputFormat::Json => {
+                        println!("{}", serde_json::to_string(&bbo)?);
+                    }
+                }
             }
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -256,64 +226,50 @@ impl OrderbookCmd {
         let client = HttpClient::new(self.chain);
         let resolved = resolve_asset_for_subscription(&client, &self.asset).await?;
 
-        let core = match self.chain {
-            Chain::Mainnet => hypercore::mainnet(),
-            Chain::Testnet => hypercore::testnet(),
-        };
-
-        let mut ws = core.websocket();
-        ws.subscribe(Subscription::L2Book {
-            coin: resolved.coin.clone(),
+        let subscription = Subscription::L2Book {
+            coin: resolved.coin,
             n_sig_figs: None,
             mantissa: None,
             fast: false,
-        });
+        };
+        let banner = format!("Subscribing to {} orderbook...", self.asset);
+        stream(self.chain, subscription, banner, |msg| {
+            if let Incoming::L2Book(book) = msg {
+                match self.format {
+                    OutputFormat::Pretty => {
+                        // Clear screen and print orderbook
+                        print!("\x1B[2J\x1B[1;1H");
+                        println!("=== {} Orderbook ===\n", book.coin);
 
-        eprintln!("Subscribing to {} orderbook...", self.asset);
+                        let mut writer = tabwriter::TabWriter::new(stdout());
 
-        while let Some(event) = ws.next().await {
-            match event {
-                Event::Connected => eprintln!("Connected"),
-                Event::Disconnected => eprintln!("Disconnected, reconnecting..."),
-                Event::Message(msg) => match msg {
-                    Incoming::L2Book(book) => match self.format {
-                        OutputFormat::Pretty => {
-                            // Clear screen and print orderbook
-                            print!("\x1B[2J\x1B[1;1H");
-                            println!("=== {} Orderbook ===\n", book.coin);
-
-                            let mut writer = tabwriter::TabWriter::new(stdout());
-
-                            // Asks (reversed to show best ask at bottom)
-                            let asks: Vec<_> = book.levels[1].iter().take(self.depth).collect();
-                            writeln!(&mut writer, "ASKS")?;
-                            writeln!(&mut writer, "Price\tSize\tOrders")?;
-                            for level in asks.iter().rev() {
-                                writeln!(&mut writer, "{}\t{}\t{}", level.px, level.sz, level.n)?;
-                            }
-
-                            writeln!(&mut writer, "---")?;
-
-                            // Bids
-                            writeln!(&mut writer, "BIDS")?;
-                            writeln!(&mut writer, "Price\tSize\tOrders")?;
-                            for level in book.levels[0].iter().take(self.depth) {
-                                writeln!(&mut writer, "{}\t{}\t{}", level.px, level.sz, level.n)?;
-                            }
-
-                            writer.flush()?;
+                        // Asks (reversed to show best ask at bottom)
+                        let asks: Vec<_> = book.levels[1].iter().take(self.depth).collect();
+                        writeln!(&mut writer, "ASKS")?;
+                        writeln!(&mut writer, "Price\tSize\tOrders")?;
+                        for level in asks.iter().rev() {
+                            writeln!(&mut writer, "{}\t{}\t{}", level.px, level.sz, level.n)?;
                         }
-                        OutputFormat::Json => {
-                            println!("{}", serde_json::to_string(&book)?);
+
+                        writeln!(&mut writer, "---")?;
+
+                        // Bids
+                        writeln!(&mut writer, "BIDS")?;
+                        writeln!(&mut writer, "Price\tSize\tOrders")?;
+                        for level in book.levels[0].iter().take(self.depth) {
+                            writeln!(&mut writer, "{}\t{}\t{}", level.px, level.sz, level.n)?;
                         }
-                    },
-                    Incoming::SubscriptionResponse(_) => eprintln!("Subscription confirmed"),
-                    _ => {}
-                },
+
+                        writer.flush()?;
+                    }
+                    OutputFormat::Json => {
+                        println!("{}", serde_json::to_string(&book)?);
+                    }
+                }
             }
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -343,59 +299,45 @@ pub struct CandlesCmd {
 
 impl CandlesCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        let core = match self.chain {
-            Chain::Mainnet => hypercore::mainnet(),
-            Chain::Testnet => hypercore::testnet(),
-        };
-
-        let mut ws = core.websocket();
-        ws.subscribe(Subscription::Candle {
+        let subscription = Subscription::Candle {
             coin: self.coin.clone(),
             interval: self.interval.clone(),
-        });
-
-        eprintln!("Subscribing to {} {} candles...", self.coin, self.interval);
-
-        while let Some(event) = ws.next().await {
-            match event {
-                Event::Connected => eprintln!("Connected"),
-                Event::Disconnected => eprintln!("Disconnected, reconnecting..."),
-                Event::Message(msg) => match msg {
-                    Incoming::Candle(candle) => match self.format {
-                        OutputFormat::Pretty => {
-                            let change = candle.close - candle.open;
-                            let change_pct = if !candle.open.is_zero() {
-                                (change / candle.open) * Decimal::ONE_HUNDRED
-                            } else {
-                                Decimal::ZERO
-                            };
-                            let sign = if change.is_sign_positive() { "+" } else { "" };
-                            println!(
-                                "{} {} | O:{} H:{} L:{} C:{} | V:{} | {}{} ({}{:.2}%)",
-                                candle.coin,
-                                candle.interval,
-                                candle.open,
-                                candle.high,
-                                candle.low,
-                                candle.close,
-                                candle.volume,
-                                sign,
-                                change,
-                                sign,
-                                change_pct
-                            );
-                        }
-                        OutputFormat::Json => {
-                            println!("{}", serde_json::to_string(&candle)?);
-                        }
-                    },
-                    Incoming::SubscriptionResponse(_) => eprintln!("Subscription confirmed"),
-                    _ => {}
-                },
+        };
+        let banner = format!("Subscribing to {} {} candles...", self.coin, self.interval);
+        stream(self.chain, subscription, banner, |msg| {
+            if let Incoming::Candle(candle) = msg {
+                match self.format {
+                    OutputFormat::Pretty => {
+                        let change = candle.close - candle.open;
+                        let change_pct = if !candle.open.is_zero() {
+                            (change / candle.open) * Decimal::ONE_HUNDRED
+                        } else {
+                            Decimal::ZERO
+                        };
+                        let sign = if change.is_sign_positive() { "+" } else { "" };
+                        println!(
+                            "{} {} | O:{} H:{} L:{} C:{} | V:{} | {}{} ({}{:.2}%)",
+                            candle.coin,
+                            candle.interval,
+                            candle.open,
+                            candle.high,
+                            candle.low,
+                            candle.close,
+                            candle.volume,
+                            sign,
+                            change,
+                            sign,
+                            change_pct
+                        );
+                    }
+                    OutputFormat::Json => {
+                        println!("{}", serde_json::to_string(&candle)?);
+                    }
+                }
             }
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -426,63 +368,49 @@ pub struct AllMidsCmd {
 
 impl AllMidsCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        let core = match self.chain {
-            Chain::Mainnet => hypercore::mainnet(),
-            Chain::Testnet => hypercore::testnet(),
-        };
-
-        let mut ws = core.websocket();
-        ws.subscribe(Subscription::AllMids {
-            dex: self.dex.clone(),
-        });
-
         let filter_coins: Option<Vec<String>> = self
             .filter
             .as_ref()
             .map(|f| f.split(',').map(|s| s.trim().to_uppercase()).collect());
 
-        eprintln!("Subscribing to all mid prices...");
+        let subscription = Subscription::AllMids {
+            dex: self.dex.clone(),
+        };
+        let banner = "Subscribing to all mid prices...".to_string();
+        stream(self.chain, subscription, banner, |msg| {
+            if let Incoming::AllMids { dex, mids } = msg {
+                match self.format {
+                    OutputFormat::Pretty => {
+                        let dex_str = dex.as_deref().unwrap_or("all");
+                        let mut filtered_mids: Vec<_> = mids
+                            .iter()
+                            .filter(|(coin, _)| {
+                                filter_coins.as_ref().map_or_else(
+                                    || true,
+                                    |f| f.iter().any(|fc| coin.to_uppercase().contains(fc)),
+                                )
+                            })
+                            .collect();
+                        filtered_mids.sort_by(|a, b| a.0.cmp(b.0));
 
-        while let Some(event) = ws.next().await {
-            match event {
-                Event::Connected => eprintln!("Connected"),
-                Event::Disconnected => eprintln!("Disconnected, reconnecting..."),
-                Event::Message(msg) => match msg {
-                    Incoming::AllMids { dex, mids } => match self.format {
-                        OutputFormat::Pretty => {
-                            let dex_str = dex.as_deref().unwrap_or("all");
-                            let mut filtered_mids: Vec<_> = mids
-                                .iter()
-                                .filter(|(coin, _)| {
-                                    filter_coins.as_ref().map_or_else(
-                                        || true,
-                                        |f| f.iter().any(|fc| coin.to_uppercase().contains(fc)),
-                                    )
-                                })
-                                .collect();
-                            filtered_mids.sort_by(|a, b| a.0.cmp(b.0));
-
-                            println!("--- Mid Prices ({}) ---", dex_str);
-                            for (coin, price) in filtered_mids {
-                                println!("{}: {}", coin, price);
-                            }
-                            println!();
+                        println!("--- Mid Prices ({}) ---", dex_str);
+                        for (coin, price) in filtered_mids {
+                            println!("{}: {}", coin, price);
                         }
-                        OutputFormat::Json => {
-                            let output = serde_json::json!({
-                                "dex": dex,
-                                "mids": mids
-                            });
-                            println!("{}", serde_json::to_string(&output)?);
-                        }
-                    },
-                    Incoming::SubscriptionResponse(_) => eprintln!("Subscription confirmed"),
-                    _ => {}
-                },
+                        println!();
+                    }
+                    OutputFormat::Json => {
+                        let output = serde_json::json!({
+                            "dex": dex,
+                            "mids": mids
+                        });
+                        println!("{}", serde_json::to_string(&output)?);
+                    }
+                }
             }
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -508,49 +436,33 @@ pub struct OrderUpdatesCmd {
 
 impl OrderUpdatesCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        let core = match self.chain {
-            Chain::Mainnet => hypercore::mainnet(),
-            Chain::Testnet => hypercore::testnet(),
-        };
-
-        let mut ws = core.websocket();
-        ws.subscribe(Subscription::OrderUpdates { user: self.user });
-
-        eprintln!("Subscribing to order updates for {}...", self.user);
-
-        while let Some(event) = ws.next().await {
-            match event {
-                Event::Connected => eprintln!("Connected"),
-                Event::Disconnected => eprintln!("Disconnected, reconnecting..."),
-                Event::Message(msg) => match msg {
-                    Incoming::OrderUpdates(updates) => {
-                        for update in updates {
-                            match self.format {
-                                OutputFormat::Pretty => {
-                                    println!(
-                                        "[{}] {} {} {} @ {} | status: {:?} | oid: {}",
-                                        update.status_timestamp,
-                                        update.order.coin,
-                                        update.order.side,
-                                        update.order.sz,
-                                        update.order.limit_px,
-                                        update.status,
-                                        update.order.oid
-                                    );
-                                }
-                                OutputFormat::Json => {
-                                    println!("{}", serde_json::to_string(&update)?);
-                                }
-                            }
+        let subscription = Subscription::OrderUpdates { user: self.user };
+        let banner = format!("Subscribing to order updates for {}...", self.user);
+        stream(self.chain, subscription, banner, |msg| {
+            if let Incoming::OrderUpdates(updates) = msg {
+                for update in updates {
+                    match self.format {
+                        OutputFormat::Pretty => {
+                            println!(
+                                "[{}] {} {} {} @ {} | status: {:?} | oid: {}",
+                                update.status_timestamp,
+                                update.order.coin,
+                                update.order.side,
+                                update.order.sz,
+                                update.order.limit_px,
+                                update.status,
+                                update.order.oid
+                            );
+                        }
+                        OutputFormat::Json => {
+                            println!("{}", serde_json::to_string(&update)?);
                         }
                     }
-                    Incoming::SubscriptionResponse(_) => eprintln!("Subscription confirmed"),
-                    _ => {}
-                },
+                }
             }
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -576,52 +488,64 @@ pub struct FillsCmd {
 
 impl FillsCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        let core = match self.chain {
-            Chain::Mainnet => hypercore::mainnet(),
-            Chain::Testnet => hypercore::testnet(),
-        };
-
-        let mut ws = core.websocket();
-        ws.subscribe(Subscription::UserFills { user: self.user });
-
-        eprintln!("Subscribing to fills for {}...", self.user);
-
-        while let Some(event) = ws.next().await {
-            match event {
-                Event::Connected => eprintln!("Connected"),
-                Event::Disconnected => eprintln!("Disconnected, reconnecting..."),
-                Event::Message(msg) => match msg {
-                    Incoming::UserFills { user, fills, .. } => {
-                        for fill in fills {
-                            match self.format {
-                                OutputFormat::Pretty => {
-                                    println!(
-                                        "[{}] {} {} {} @ {} | fee: {} | oid: {}",
-                                        fill.time,
-                                        fill.coin,
-                                        fill.side,
-                                        fill.sz,
-                                        fill.px,
-                                        fill.fee,
-                                        fill.oid
-                                    );
-                                }
-                                OutputFormat::Json => {
-                                    let output = serde_json::json!({
-                                        "user": user,
-                                        "fill": fill
-                                    });
-                                    println!("{}", serde_json::to_string(&output)?);
-                                }
-                            }
+        let subscription = Subscription::UserFills { user: self.user };
+        let banner = format!("Subscribing to fills for {}...", self.user);
+        stream(self.chain, subscription, banner, |msg| {
+            if let Incoming::UserFills { user, fills, .. } = msg {
+                for fill in fills {
+                    match self.format {
+                        OutputFormat::Pretty => {
+                            println!(
+                                "[{}] {} {} {} @ {} | fee: {} | oid: {}",
+                                fill.time,
+                                fill.coin,
+                                fill.side,
+                                fill.sz,
+                                fill.px,
+                                fill.fee,
+                                fill.oid
+                            );
+                        }
+                        OutputFormat::Json => {
+                            let output = serde_json::json!({
+                                "user": user,
+                                "fill": fill
+                            });
+                            println!("{}", serde_json::to_string(&output)?);
                         }
                     }
-                    Incoming::SubscriptionResponse(_) => eprintln!("Subscription confirmed"),
-                    _ => {}
-                },
+                }
             }
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
+}
+
+/// Subscribes to one feed and hands each data message to `on_message`.
+///
+/// Connection events and the subscription confirmation go to stderr after `banner`.
+async fn stream(
+    chain: Chain,
+    subscription: Subscription,
+    banner: String,
+    mut on_message: impl FnMut(Incoming) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut ws = HttpClient::new(chain).websocket();
+    ws.subscribe(subscription);
+
+    eprintln!("{banner}");
+
+    while let Some(event) = ws.next().await {
+        match event {
+            Event::Connected => eprintln!("Connected"),
+            Event::Disconnected => eprintln!("Disconnected, reconnecting..."),
+            Event::Message(Incoming::SubscriptionResponse(_)) => {
+                eprintln!("Subscription confirmed")
+            }
+            Event::Message(msg) => on_message(msg)?,
+        }
+    }
+
+    Ok(())
 }
