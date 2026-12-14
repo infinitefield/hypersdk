@@ -344,7 +344,7 @@ impl RotateSignerCmd {
         } else {
             None
         };
-        let explicit = explicit_unjailed(self.unjailed, self.jail);
+        let explicit = flag_pair(self.unjailed, self.jail);
         let new_signer = self.new_signer;
         let chain = self.signer.chain;
 
@@ -420,13 +420,7 @@ impl ChangeProfileCmd {
                 "consensus signer address cannot be the zero address"
             );
         }
-        let disable_delegations = if self.disable_delegations {
-            Some(true)
-        } else if self.enable_delegations {
-            Some(false)
-        } else {
-            None
-        };
+        let disable_delegations = flag_pair(self.disable_delegations, self.enable_delegations);
         let has_change = self.ip.is_some()
             || self.name.is_some()
             || self.description.is_some()
@@ -445,32 +439,27 @@ impl ChangeProfileCmd {
     pub async fn run(self) -> anyhow::Result<()> {
         let disable_delegations = self.validate()?;
         let client = HttpClient::new(self.signer.chain);
-        let explicit = explicit_unjailed(self.unjailed, self.jail);
+        let explicit = flag_pair(self.unjailed, self.jail);
         let summaries = if explicit.is_none() {
             Some(fetch_validator_summaries(&client).await?)
         } else {
             None
         };
-        let chain = self.signer.chain;
-        let ip = self.ip;
-        let name = self.name;
-        let description = self.description;
-        let commission_bps = self.commission_bps;
-        let new_signer = self.new_signer;
 
         self.signer
             .try_execute_default(client, |account, _| {
-                let unjailed = resolve_unjailed(explicit, summaries.as_deref(), account, chain)?;
+                let unjailed =
+                    resolve_unjailed(explicit, summaries.as_deref(), account, self.signer.chain)?;
                 println!("Updating validator profile for {account} (unjailed={unjailed})");
                 Ok(Action::CValidatorAction(CValidatorAction::ChangeProfile(
                     ValidatorProfileChange {
-                        node_ip: ip.map(|ip| ValidatorNodeIp { ip: ip.to_string() }),
-                        name,
-                        description,
+                        node_ip: self.ip.map(|ip| ValidatorNodeIp { ip: ip.to_string() }),
+                        name: self.name,
+                        description: self.description,
                         unjailed,
                         disable_delegations,
-                        commission_bps,
-                        signer: new_signer,
+                        commission_bps: self.commission_bps,
+                        signer: self.new_signer,
                     },
                 )))
             })
@@ -532,30 +521,25 @@ impl RegisterValidatorCmd {
         );
         let initial_wei = to_staking_wei(self.initial_stake)?;
         let client = HttpClient::new(self.signer.chain);
-        let ip = self.ip;
-        let name = self.name;
-        let description = self.description;
-        let delegations_disabled = self.disable_delegations;
-        let commission_bps = self.commission_bps;
-        let consensus_signer = self.consensus_signer;
-        let unjailed = self.unjailed;
-        let initial_stake = self.initial_stake;
 
         self.signer
             .execute_default(client, |account, _| {
                 println!(
-                    "Registering validator {account} with signer {consensus_signer} and initial stake {initial_stake} HYPE"
+                    "Registering validator {account} with signer {} and initial stake {} HYPE",
+                    self.consensus_signer, self.initial_stake
                 );
                 Action::CValidatorAction(CValidatorAction::Register(ValidatorRegistration {
                     profile: ValidatorProfile {
-                        node_ip: ValidatorNodeIp { ip: ip.to_string() },
-                        name,
-                        description,
-                        delegations_disabled,
-                        commission_bps,
-                        signer: consensus_signer,
+                        node_ip: ValidatorNodeIp {
+                            ip: self.ip.to_string(),
+                        },
+                        name: self.name,
+                        description: self.description,
+                        delegations_disabled: self.disable_delegations,
+                        commission_bps: self.commission_bps,
+                        signer: self.consensus_signer,
                     },
-                    unjailed,
+                    unjailed: self.unjailed,
                     initial_wei,
                 }))
             })
@@ -631,20 +615,20 @@ pub struct StakeDepositCmd {
 impl StakeDepositCmd {
     pub async fn run(self) -> anyhow::Result<()> {
         let wei = to_staking_wei(self.amount)?;
-        let chain = self.signer.chain;
-        let client = HttpClient::new(chain);
-        let amount = self.amount;
-        let agent = self.agent;
+        let client = HttpClient::new(self.signer.chain);
 
         self.signer
             .execute_default(client, |account, nonce| {
-                println!("Depositing {amount} HYPE from spot into staking for {account}");
-                if agent {
+                println!(
+                    "Depositing {} HYPE from spot into staking for {account}",
+                    self.amount
+                );
+                if self.agent {
                     Action::CDeposit2 { wei }
                 } else {
                     Action::CDeposit(CDepositAction {
-                        signature_chain_id: chain.arbitrum_id().to_owned(),
-                        hyperliquid_chain: chain,
+                        signature_chain_id: self.signer.chain.arbitrum_id().to_owned(),
+                        hyperliquid_chain: self.signer.chain,
                         wei,
                         nonce,
                     })
@@ -714,18 +698,18 @@ async fn execute_delegate(cmd: DelegateCmd, is_undelegate: bool) -> anyhow::Resu
     } else {
         ("Delegating", "to", "Delegated")
     };
-    let chain = cmd.signer.chain;
-    let client = HttpClient::new(chain);
-    let validator = cmd.validator;
-    let amount = cmd.amount;
+    let client = HttpClient::new(cmd.signer.chain);
 
     cmd.signer
         .execute_default(client, |account, nonce| {
-            println!("{verb} {amount} HYPE {prep} validator {validator} for {account}");
+            println!(
+                "{verb} {} HYPE {prep} validator {} for {account}",
+                cmd.amount, cmd.validator
+            );
             Action::TokenDelegate(TokenDelegateAction {
-                signature_chain_id: chain.arbitrum_id().to_owned(),
-                hyperliquid_chain: chain,
-                validator,
+                signature_chain_id: cmd.signer.chain.arbitrum_id().to_owned(),
+                hyperliquid_chain: cmd.signer.chain,
+                validator: cmd.validator,
                 wei,
                 is_undelegate,
                 nonce,
@@ -832,10 +816,11 @@ fn build_rotate_signer(new_signer: Address, unjailed: bool) -> Action {
     }))
 }
 
-fn explicit_unjailed(unjailed: bool, jail: bool) -> Option<bool> {
-    if unjailed {
+/// `Some(true)` for the first of two exclusive flags, `Some(false)` for the second, else `None`.
+fn flag_pair(on: bool, off: bool) -> Option<bool> {
+    if on {
         Some(true)
-    } else if jail {
+    } else if off {
         Some(false)
     } else {
         None
