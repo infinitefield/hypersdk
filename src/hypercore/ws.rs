@@ -155,39 +155,36 @@ impl Stream {
         Ok(Self { stream })
     }
 
-    /// Subscribes to a topic.
-    async fn subscribe(&mut self, subscription: Subscription) -> anyhow::Result<()> {
-        let text = serde_json::to_string(&Outgoing::Subscribe { subscription })?;
+    /// Sends one message as a JSON text frame.
+    async fn send(&mut self, message: Outgoing) -> anyhow::Result<()> {
+        let text = serde_json::to_string(&message)?;
         self.stream.send(Frame::text(text)).await?;
         Ok(())
+    }
+
+    /// Subscribes to a topic.
+    async fn subscribe(&mut self, subscription: Subscription) -> anyhow::Result<()> {
+        self.send(Outgoing::Subscribe { subscription }).await
     }
 
     /// Unsubscribes from a topic.
     async fn unsubscribe(&mut self, subscription: Subscription) -> anyhow::Result<()> {
-        let text = serde_json::to_string(&Outgoing::Unsubscribe { subscription })?;
-        self.stream.send(Frame::text(text)).await?;
-        Ok(())
+        self.send(Outgoing::Unsubscribe { subscription }).await
     }
 
     /// Sends an info request or signed action over the socket.
     async fn post(&mut self, id: u64, request: PostRequest) -> anyhow::Result<()> {
-        let text = serde_json::to_string(&Outgoing::Post { id, request })?;
-        self.stream.send(Frame::text(text)).await?;
-        Ok(())
+        self.send(Outgoing::Post { id, request }).await
     }
 
     /// Send a ping
     async fn ping(&mut self) -> anyhow::Result<()> {
-        let text = serde_json::to_string(&Outgoing::Ping)?;
-        self.stream.send(Frame::text(text)).await?;
-        Ok(())
+        self.send(Outgoing::Ping).await
     }
 
     /// Send a pong
     async fn pong(&mut self) -> anyhow::Result<()> {
-        let text = serde_json::to_string(&Outgoing::Pong)?;
-        self.stream.send(Frame::text(text)).await?;
-        Ok(())
+        self.send(Outgoing::Pong).await
     }
 }
 
