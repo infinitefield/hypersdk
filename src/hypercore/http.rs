@@ -1454,25 +1454,13 @@ impl Client {
         amount: Decimal,
         nonce: u64,
     ) -> Result<()> {
-        if token.name != "USDC" {
-            return Err(anyhow!(
-                "only USDC is accepted, tried to transfer {}",
-                token.name
-            ));
-        }
-
-        self.send_asset(
+        self.move_usdc(
             signer,
-            SendAsset {
-                destination: signer.address(),
-                source_dex: AssetTarget::Perp,
-                destination_dex: AssetTarget::Spot,
-                token: SendToken(token),
-                from_sub_account: "".into(),
-                amount,
-                nonce,
-            },
+            token,
+            amount,
             nonce,
+            AssetTarget::Perp,
+            AssetTarget::Spot,
         )
         .await
     }
@@ -1495,6 +1483,27 @@ impl Client {
         amount: Decimal,
         nonce: u64,
     ) -> Result<()> {
+        self.move_usdc(
+            signer,
+            token,
+            amount,
+            nonce,
+            AssetTarget::Spot,
+            AssetTarget::Perp,
+        )
+        .await
+    }
+
+    /// Moves USDC between the signer's own perp and spot balances.
+    async fn move_usdc<S: Signer + SignerSync>(
+        &self,
+        signer: &S,
+        token: SpotToken,
+        amount: Decimal,
+        nonce: u64,
+        source_dex: AssetTarget,
+        destination_dex: AssetTarget,
+    ) -> Result<()> {
         if token.name != "USDC" {
             return Err(anyhow!(
                 "only USDC is accepted, tried to transfer {}",
@@ -1506,8 +1515,8 @@ impl Client {
             signer,
             SendAsset {
                 destination: signer.address(),
-                source_dex: AssetTarget::Spot,
-                destination_dex: AssetTarget::Perp,
+                source_dex,
+                destination_dex,
                 token: SendToken(token),
                 from_sub_account: "".into(),
                 amount,
