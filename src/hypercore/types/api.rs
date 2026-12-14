@@ -13,7 +13,6 @@ use alloy::{
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_with::serde_as;
 
 use super::{deploy, solidity};
 use crate::hypercore::{
@@ -1253,7 +1252,6 @@ where
 /// priority. Fees are deducted from the spot HYPE balance and burned.
 ///
 /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees>
-#[serde_as]
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct GossipPriorityBid {

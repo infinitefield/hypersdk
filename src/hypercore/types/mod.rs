@@ -1691,7 +1691,6 @@ pub struct UserFunding {
 
 /// Liquidation event in `userEvents`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub struct UserLiquidation {
     pub lid: u64,
     pub liquidator: Address,
@@ -1842,7 +1841,6 @@ pub struct UserTwapHistory {
 ///
 /// Basic information needed for creating or updating an order.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde_as]
 #[serde(rename_all = "camelCase")]
 pub struct BasicOrder {
     /// Unix timestamp (ms) when the order was placed.
@@ -1888,7 +1886,6 @@ pub struct BasicOrder {
 /// omitting placement-specific fields such as `order_type`, `tif`, and `reduce_only`,
 /// as these are not relevant for tracking existing order state via WebSockets.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde_as]
 #[serde(rename_all = "camelCase")]
 pub struct WsBasicOrder {
     /// Unix timestamp (ms) when the order was placed.
@@ -1910,7 +1907,6 @@ pub struct WsBasicOrder {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde_as]
 #[serde(rename_all = "camelCase")]
 pub struct OpenOrder {
     #[serde(flatten)]
@@ -2002,7 +1998,6 @@ pub enum OrderType {
 /// let standard_tif = TimeInForce::Gtc;
 /// ```
 #[derive(Debug, Deserialize, Clone, Copy, Serialize)]
-#[serde(rename = "PascalCase")]
 pub enum TimeInForce {
     /// Add Liquidity Only - maker-only order
     Alo,
@@ -2618,7 +2613,6 @@ impl<'de> Deserialize<'de> for OrderGrouping {
 /// orders in a single request.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-#[serde_as]
 pub struct OrderRequest {
     /// Asset index identifying the trading pair.
     #[serde(rename = "a")]
@@ -4061,7 +4055,6 @@ pub struct GossipPrioritySlot {
 pub struct GossipPriorityAuctionStatus {
     /// Previous-cycle winners' signer addresses (index = slot id), or `None` if
     /// there was no winner for that slot last cycle.
-    #[allow(dead_code)]
     pub prev_winners: Vec<Option<String>>,
     /// Current Dutch auction parameters for all 5 slots (slot id = array index).
     pub slots: Vec<GossipPrioritySlot>,
@@ -4077,10 +4070,7 @@ impl std::ops::Deref for GossipPriorityAuctionStatus {
 
 // Deserializes [[winners], [slots]] → GossipPriorityAuctionStatus.
 #[derive(Deserialize)]
-struct RawGossipPriorityAuctionStatus(
-    #[allow(dead_code)] Vec<Option<String>>,
-    Vec<GossipPrioritySlot>,
-);
+struct RawGossipPriorityAuctionStatus(Vec<Option<String>>, Vec<GossipPrioritySlot>);
 
 impl From<RawGossipPriorityAuctionStatus> for GossipPriorityAuctionStatus {
     fn from(raw: RawGossipPriorityAuctionStatus) -> Self {
@@ -4261,7 +4251,6 @@ pub struct SpotState {
 ///
 /// Represents an EIP‑712 signature split into its components.
 #[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde_as]
 pub struct Signature {
     #[serde(
         serialize_with = "super::utils::serialize_lower_hex",
