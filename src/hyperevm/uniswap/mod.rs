@@ -230,27 +230,19 @@ fn price_from_sqrt_x96(sqrt_price_x96: U160, decimals0: u32, decimals1: u32) -> 
 }
 
 fn round_sqrt_x96_sq_at_scale(s_sq: U512, exp: i64, scale: u32) -> Option<Decimal> {
-    let rounded = if exp >= 0 {
-        let pow10 = U512::from(10u8).checked_pow(U512::from(exp as u64))?;
-        let num = s_sq.checked_mul(pow10)?;
-        let q: U512 = num >> 192;
-        let rem = num & ((U512::ONE << 192) - U512::ONE);
-        let half = U512::ONE << 191;
-        if rem > half || (rem == half && q.bit(0)) {
-            q + U512::ONE
-        } else {
-            q
-        }
+    // s_sq * 10^exp / 2^192, rounded half to even.
+    let pow10 = U512::from(10u8).checked_pow(U512::from(exp.unsigned_abs()))?;
+    let (num, den) = if exp >= 0 {
+        (s_sq.checked_mul(pow10)?, U512::ONE << 192)
     } else {
-        let pow10 = U512::from(10u8).checked_pow(U512::from((-exp) as u64))?;
-        let den = pow10.checked_shl(192)?;
-        let (q, rem) = s_sq.div_rem(den);
-        let half: U512 = den >> 1;
-        if rem > half || (rem == half && q.bit(0)) {
-            q + U512::ONE
-        } else {
-            q
-        }
+        (s_sq, pow10.checked_shl(192)?)
+    };
+    let (q, rem) = num.div_rem(den);
+    let half = den >> 1;
+    let rounded = if rem > half || (rem == half && q.bit(0)) {
+        q + U512::ONE
+    } else {
+        q
     };
 
     let mantissa = i128::try_from(rounded).ok()?;
@@ -664,10 +656,89 @@ where
 
 #[cfg(test)]
 mod tests {
-    use alloy::primitives::U160;
+    use alloy::primitives::{U160, U512};
     use rust_decimal::{Decimal, dec};
 
-    use super::{price_from_sqrt_x96, sqrt_x96_to_price, tick_in_range};
+    use super::{
+        price_from_sqrt_x96, round_sqrt_x96_sq_at_scale, sqrt_x96_to_price, tick_in_range,
+    };
+
+    /// The two-branch rounding `round_sqrt_x96_sq_at_scale` replaced, kept to
+    /// check the merged version against.
+    fn round_sqrt_x96_sq_at_scale_two_branch(s_sq: U512, exp: i64, scale: u32) -> Option<Decimal> {
+        let rounded = if exp >= 0 {
+            let pow10 = U512::from(10u8).checked_pow(U512::from(exp as u64))?;
+            let num = s_sq.checked_mul(pow10)?;
+            let q: U512 = num >> 192;
+            let rem = num & ((U512::ONE << 192) - U512::ONE);
+            let half = U512::ONE << 191;
+            if rem > half || (rem == half && q.bit(0)) {
+                q + U512::ONE
+            } else {
+                q
+            }
+        } else {
+            let pow10 = U512::from(10u8).checked_pow(U512::from((-exp) as u64))?;
+            let den = pow10.checked_shl(192)?;
+            let (q, rem) = s_sq.div_rem(den);
+            let half: U512 = den >> 1;
+            if rem > half || (rem == half && q.bit(0)) {
+                q + U512::ONE
+            } else {
+                q
+            }
+        };
+
+        let mantissa = i128::try_from(rounded).ok()?;
+        Decimal::try_from_i128_with_scale(mantissa, scale)
+            .ok()
+            .map(|d| d.normalize())
+    }
+
+    #[test]
+    fn rounding_matches_the_two_branch_version() {
+        let mut sqrt_prices = vec![
+            U160::from(1u8),
+            U160::from(2u8),
+            U160::from(3u8),
+            U160::from(1u8) << 86,
+            U160::from(1u8) << 95,
+            U160::from(3u8) << 95,
+            U160::from(1u8) << 96,
+            // (5 * 2^96)^2 / 10 / 2^192 = 2.5: an exact half on the negative-exponent side.
+            U160::from(5u8) << 96,
+            U160::from(50u8) << 96,
+            (U160::from(1u8) << 96) / U160::from(3u8),
+            (U160::from(1u8) << 144) - (U160::from(1u8) << 47),
+            (U160::from(1u8) << 144) - (U160::from(1u8) << 46),
+            U160::MAX,
+        ];
+        // A fixed linear congruential sequence for spread-out values.
+        let mut x = 0x2545_f491_4f6c_dd1d_u64;
+        for _ in 0..32 {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let shift = (x >> 32) as usize % 160;
+            sqrt_prices.push((U160::from(x) << shift) | U160::from(x >> 7));
+        }
+
+        for s in sqrt_prices {
+            let s = U512::from(s);
+            let s_sq = s * s;
+            for exp in -200..=200 {
+                for scale in 0..=Decimal::MAX_SCALE {
+                    let new = round_sqrt_x96_sq_at_scale(s_sq, exp, scale);
+                    let old = round_sqrt_x96_sq_at_scale_two_branch(s_sq, exp, scale);
+                    assert_eq!(
+                        new.map(|d| (d.mantissa(), d.scale())),
+                        old.map(|d| (d.mantissa(), d.scale())),
+                        "s = {s}, exp = {exp}, scale = {scale}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn parity_with_equal_18_decimals_returns_one() {
