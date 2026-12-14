@@ -157,8 +157,7 @@ where
 /// ```
 #[inline(always)]
 pub async fn mainnet_with_url(url: &str) -> Result<impl Provider, TransportError> {
-    let p = ProviderBuilder::new().connect(url).await?;
-    Ok(p)
+    ProviderBuilder::new().connect(url).await
 }
 
 /// Creates a provider with a custom RPC URL and signer.
@@ -187,8 +186,7 @@ where
     S: IntoWallet<Ethereum>,
     <S as IntoWallet<Ethereum>>::NetworkWallet: Clone + 'static,
 {
-    let provider = ProviderBuilder::new().wallet(signer).connect(url).await?;
-    Ok(provider)
+    ProviderBuilder::new().wallet(signer).connect(url).await
 }
 
 #[cfg(test)]
