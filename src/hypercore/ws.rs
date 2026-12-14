@@ -343,9 +343,10 @@ pub enum Event {
 /// # }
 /// ```
 pub struct Connection {
-    rx: UnboundedReceiver<Event>,
-    tx: UnboundedSender<Command>,
-    guard: ConnectionGuard,
+    // `stream` is declared first so a dropped `Connection` closes the event channel, then the
+    // command channel, then releases the last guard.
+    stream: ConnectionStream,
+    handle: ConnectionHandle,
 }
 
 /// A handle for managing subscriptions to a WebSocket connection.
@@ -401,14 +402,12 @@ pub struct Connection {
 /// # Ok(())
 /// # }
 /// ```
-#[allow(dead_code)]
 #[derive(Clone)]
 pub struct ConnectionHandle {
     tx: UnboundedSender<Command>,
     /// Keeps the CancellationToken alive; dropping this handle may trigger
     /// graceful shutdown of the background task if it was the last reference.
-    #[allow(dead_code)]
-    guard: ConnectionGuard,
+    _guard: ConnectionGuard,
 }
 
 /// A stream of events from a WebSocket connection.
@@ -447,13 +446,11 @@ pub struct ConnectionHandle {
 /// # Ok(())
 /// # }
 /// ```
-#[allow(dead_code)]
 pub struct ConnectionStream {
     rx: UnboundedReceiver<Event>,
     /// Keeps the CancellationToken alive; dropping this stream may trigger
     /// graceful shutdown of the background task if it was the last reference.
-    #[allow(dead_code)]
-    guard: ConnectionGuard,
+    _guard: ConnectionGuard,
 }
 
 impl Connection {
@@ -476,10 +473,16 @@ impl Connection {
         let (stx, srx) = unbounded_channel();
         let token = CancellationToken::new();
         tokio::spawn(connection(url, tx, srx, token.clone()));
+        let guard = Arc::new(token.drop_guard());
         Self {
-            rx,
-            tx: stx,
-            guard: Arc::new(token.drop_guard()),
+            stream: ConnectionStream {
+                rx,
+                _guard: guard.clone(),
+            },
+            handle: ConnectionHandle {
+                tx: stx,
+                _guard: guard,
+            },
         }
     }
 
@@ -494,7 +497,7 @@ impl Connection {
     /// - `ws.subscribe(Subscription::Trades { coin: "BTC".into() })`
     /// - `ws.subscribe(Subscription::L2Book { coin: "ETH".into(), n_sig_figs: None, mantissa: None, fast: false })`
     pub fn subscribe(&self, subscription: Subscription) {
-        let _ = self.tx.send(Command::Subscribe(subscription));
+        self.handle.subscribe(subscription);
     }
 
     /// Unsubscribes from a WebSocket channel.
@@ -507,7 +510,7 @@ impl Connection {
     /// Unsubscribe from a channel:
     /// `ws.unsubscribe(Subscription::Trades { coin: "BTC".into() })`
     pub fn unsubscribe(&self, subscription: Subscription) {
-        let _ = self.tx.send(Command::Unsubscribe(subscription));
+        self.handle.unsubscribe(subscription);
     }
 
     /// Sends an info request or a signed action over the socket instead of over HTTP.
@@ -521,7 +524,7 @@ impl Connection {
     ///
     /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/post-requests>
     pub fn post(&self, id: u64, request: PostRequest) {
-        let _ = self.tx.send(Command::Post { id, request });
+        self.handle.post(id, request);
     }
 
     /// Closes the WebSocket connection and shuts down the background task.
@@ -543,16 +546,7 @@ impl Connection {
     /// in graceful shutdown — the background task exits when all handles
     /// and streams are dropped.
     pub fn split(self) -> (ConnectionHandle, ConnectionStream) {
-        (
-            ConnectionHandle {
-                tx: self.tx,
-                guard: self.guard.clone(),
-            },
-            ConnectionStream {
-                rx: self.rx,
-                guard: self.guard,
-            },
-        )
+        (self.handle, self.stream)
     }
 }
 
@@ -561,7 +555,7 @@ impl futures::Stream for Connection {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        this.rx.poll_recv(cx)
+        this.stream.rx.poll_recv(cx)
     }
 }
 
