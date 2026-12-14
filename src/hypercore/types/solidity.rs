@@ -3,7 +3,9 @@
 //! These structs define the EIP-712 types used for signing various actions
 //! on the Hyperliquid exchange. Each struct corresponds to a specific action type.
 
-use alloy::sol;
+use alloy::{primitives::B256, sol};
+
+use crate::hypercore::Chain;
 
 sol! {
     #[derive(serde::Serialize)]
@@ -165,5 +167,16 @@ sol! {
         string hyperliquidChain;
         uint64 wei;
         uint64 nonce;
+    }
+}
+
+impl Agent {
+    /// The wrapper an msgpack-signed action's hash is signed in: source `"a"` on mainnet,
+    /// `"b"` elsewhere.
+    pub(crate) fn new(chain: Chain, connection_id: B256) -> Self {
+        Self {
+            source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
+            connectionId: connection_id,
+        }
     }
 }
