@@ -10,7 +10,7 @@
 //! - Fuzzy matching for better error messages
 //! - Common query arguments and formatting
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{env::home_dir, str::FromStr};
 
 use alloy::{
@@ -156,29 +156,47 @@ mod gossip_tests {
 /// - Keystore file not found or password incorrect
 /// - No private key or keystore provided
 pub fn find_signer_sync(cmd: &SignerArgs) -> anyhow::Result<PrivateKeySigner> {
-    if let Some(key) = cmd.private_key.as_ref() {
-        Ok(PrivateKeySigner::from_str(key)?)
-    } else if let Some(filename) = cmd.keystore.as_ref() {
-        let home_dir = home_dir().ok_or(anyhow::anyhow!("unable to locate home dir"))?;
-        let keypath = home_dir.join(".foundry").join("keystores").join(filename);
-        anyhow::ensure!(keypath.exists(), "keystore {filename} doesn't exist");
-        let password = cmd
-            .password
-            .clone()
-            .or_else(|| {
-                rpassword::prompt_password(format!(
-                    "{} password: ",
-                    keypath.as_os_str().to_str().unwrap()
-                ))
-                .ok()
-            })
-            .ok_or(anyhow::anyhow!("keystores require a password!"))?;
-        PrivateKeySigner::decrypt_keystore(keypath, password).context("decrypt_keystore")
-    } else {
-        Err(anyhow::anyhow!(
+    local_signer(cmd)?.ok_or_else(|| {
+        anyhow::anyhow!(
             "This operation requires a private key or keystore (Ledger/Trezor not supported)"
-        ))
+        )
+    })
+}
+
+/// Loads the `--private-key` signer, or else the `--keystore` one, if either is given.
+fn local_signer(cmd: &SignerArgs) -> anyhow::Result<Option<PrivateKeySigner>> {
+    if let Some(key) = cmd.private_key.as_ref() {
+        Ok(Some(PrivateKeySigner::from_str(key)?))
+    } else if let Some(filename) = cmd.keystore.as_ref() {
+        let keypath = keystore_path(filename)?;
+        anyhow::ensure!(keypath.exists(), "keystore {filename} doesn't exist");
+        let password = keystore_password(cmd, &keypath)?;
+        PrivateKeySigner::decrypt_keystore(keypath, password)
+            .context("decrypt_keystore")
+            .map(Some)
+    } else {
+        Ok(None)
     }
+}
+
+/// Path of a named keystore in `~/.foundry/keystores`.
+fn keystore_path(filename: &str) -> anyhow::Result<PathBuf> {
+    let home_dir = home_dir().ok_or(anyhow::anyhow!("unable to locate home dir"))?;
+    Ok(home_dir.join(".foundry").join("keystores").join(filename))
+}
+
+/// The `--password` value, or else one read from a prompt.
+fn keystore_password(cmd: &SignerArgs, keypath: &Path) -> anyhow::Result<String> {
+    cmd.password
+        .clone()
+        .or_else(|| {
+            rpassword::prompt_password(format!(
+                "{} password: ",
+                keypath.as_os_str().to_str().unwrap()
+            ))
+            .ok()
+        })
+        .ok_or(anyhow::anyhow!("keystores require a password!"))
 }
 
 /// Finds and loads a signer from various sources.
@@ -212,50 +230,25 @@ pub async fn find_signer(
     cmd: &SignerArgs,
     filter_by: Option<&[Address]>,
 ) -> anyhow::Result<Box<dyn Signer + Send + Sync + 'static>> {
-    if let Some(key) = cmd.private_key.as_ref() {
-        Ok(Box::new(PrivateKeySigner::from_str(key)?) as Box<_>)
-    } else if let Some(filename) = cmd.keystore.as_ref() {
-        let home_dir = home_dir().ok_or(anyhow::anyhow!("unable to locate home dir"))?;
-        let keypath = home_dir.join(".foundry").join("keystores").join(filename);
-        anyhow::ensure!(keypath.exists(), "keystore {filename} doesn't exist");
-        let password = cmd
-            .password
-            .clone()
-            .or_else(|| {
-                rpassword::prompt_password(format!(
-                    "{} password: ",
-                    keypath.as_os_str().to_str().unwrap()
-                ))
-                .ok()
-            })
-            .ok_or(anyhow::anyhow!("keystores require a password!"))?;
-        Ok(Box::new(
-            PrivateKeySigner::decrypt_keystore(keypath, password).context("decrypt_keystore")?,
-        ) as Box<_>)
-    } else {
-        for i in 0..if cmd.trezor.is_explicit() { 0 } else { 10 } {
-            if let Ok(ledger) =
-                LedgerSigner::new(signers::ledger::HDPath::LedgerLive(i), Some(1)).await
-            {
-                if let Some(filter_by) = filter_by {
-                    if filter_by.contains(&ledger.address()) {
-                        return Ok(Box::new(ledger) as Box<_>);
-                    }
-                } else {
-                    return Ok(Box::new(ledger) as Box<_>);
-                }
-            }
-        }
-        if let Some(trezor) = trezor::find_signers(&cmd.trezor, filter_by, true)?
-            .into_iter()
-            .next()
-        {
-            return Ok(Box::new(trezor));
-        }
-        Err(anyhow::anyhow!(
-            "unable to find matching key in ledger or trezor"
-        ))
+    if let Some(signer) = local_signer(cmd)? {
+        return Ok(Box::new(signer));
     }
+    for i in 0..if cmd.trezor.is_explicit() { 0 } else { 10 } {
+        if let Ok(ledger) = LedgerSigner::new(signers::ledger::HDPath::LedgerLive(i), Some(1)).await
+            && filter_by.is_none_or(|filter_by| filter_by.contains(&ledger.address()))
+        {
+            return Ok(Box::new(ledger));
+        }
+    }
+    if let Some(trezor) = trezor::find_signers(&cmd.trezor, filter_by, true)?
+        .into_iter()
+        .next()
+    {
+        return Ok(Box::new(trezor));
+    }
+    Err(anyhow::anyhow!(
+        "unable to find matching key in ledger or trezor"
+    ))
 }
 
 /// Finds and loads all matching signers from available sources.
@@ -282,20 +275,9 @@ pub async fn find_signers(
     }
 
     if let Some(filename) = cmd.keystore.as_ref() {
-        let home_dir = home_dir().ok_or(anyhow::anyhow!("unable to locate home dir"))?;
-        let keypath = home_dir.join(".foundry").join("keystores").join(filename);
+        let keypath = keystore_path(filename)?;
         if keypath.exists() {
-            let password = cmd
-                .password
-                .clone()
-                .or_else(|| {
-                    rpassword::prompt_password(format!(
-                        "{} password: ",
-                        keypath.as_os_str().to_str().unwrap()
-                    ))
-                    .ok()
-                })
-                .ok_or(anyhow::anyhow!("keystores require a password!"))?;
+            let password = keystore_password(cmd, &keypath)?;
             if let Ok(signer) = PrivateKeySigner::decrypt_keystore(keypath, password)
                 && filter_by.contains(&signer.address())
                 && !found.contains(&signer.address())
