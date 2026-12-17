@@ -167,7 +167,7 @@ pub fn find_signer_sync(cmd: &SignerArgs) -> anyhow::Result<PrivateKeySigner> {
 fn local_signer(cmd: &SignerArgs) -> anyhow::Result<Option<PrivateKeySigner>> {
     if let Some(key) = cmd.private_key.as_ref() {
         Ok(Some(PrivateKeySigner::from_str(key)?))
-    } else if let Some(filename) = cmd.keystore.as_ref() {
+    } else if let Some(filename) = cmd.keystore.first() {
         let keypath = keystore_path(filename)?;
         anyhow::ensure!(keypath.exists(), "keystore {filename} doesn't exist");
         let password = keystore_password(cmd, &keypath)?;
@@ -274,17 +274,20 @@ pub async fn find_signers(
         }
     }
 
-    if let Some(filename) = cmd.keystore.as_ref() {
+    for filename in &cmd.keystore {
         let keypath = keystore_path(filename)?;
-        if keypath.exists() {
-            let password = keystore_password(cmd, &keypath)?;
-            if let Ok(signer) = PrivateKeySigner::decrypt_keystore(keypath, password)
-                && filter_by.contains(&signer.address())
-                && !found.contains(&signer.address())
-            {
-                found.push(signer.address());
-                signers.push(Box::new(signer));
-            }
+        anyhow::ensure!(keypath.exists(), "keystore {filename} doesn't exist");
+        let password = keystore_password(cmd, &keypath)?;
+        let signer = PrivateKeySigner::decrypt_keystore(keypath, password)
+            .with_context(|| format!("decrypt keystore {filename}"))?;
+        if !filter_by.contains(&signer.address()) {
+            println!(
+                "keystore {filename} ({}) is not an authorized signer",
+                signer.address()
+            );
+        } else if !found.contains(&signer.address()) {
+            found.push(signer.address());
+            signers.push(Box::new(signer));
         }
     }
 

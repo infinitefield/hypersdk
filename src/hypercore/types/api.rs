@@ -204,6 +204,9 @@ pub enum Action {
     /// Validator vote on the risk-free rate for an aligned quote asset.
     #[from(skip)]
     ValidatorL1Stream(ValidatorL1Stream),
+    /// Validator vote to delist a perp.
+    #[from(skip)]
+    ValidatorL1Vote(ValidatorL1Vote),
     /// HIP-1/HIP-2 spot token deployment, and HIP-4 outcome deployment.
     #[from(skip)]
     SpotDeploy(deploy::SpotDeployAction),
@@ -357,6 +360,7 @@ impl Action {
             | Action::ClaimRewards
             | Action::AuthorizeAqav2Role(_)
             | Action::ValidatorL1Stream(_)
+            | Action::ValidatorL1Vote(_)
             | Action::SpotDeploy(_)
             | Action::PerpDeploy(_)
             | Action::OutcomeDeploy(_)
@@ -506,6 +510,8 @@ pub enum OkResponse {
     CreateSubAccount(Address),
     /// Address of the vault just created. `data` is the bare address.
     CreateVault(Address),
+    /// Reply to a `validatorL1Vote`.
+    ValidatorVote(bool),
     // should be ok?
     Default,
 }
@@ -537,7 +543,7 @@ pub enum TwapCancelStatus {
 impl Response {
     pub fn into_default(self) -> anyhow::Result<()> {
         match self {
-            Response::Ok(OkResponse::Default) => Ok(()),
+            Response::Ok(OkResponse::Default | OkResponse::ValidatorVote(_)) => Ok(()),
             Response::Err(err) => Err(ApiError(err).into()),
             other => Err(ApiError(format!("unexpected response: {other:?}")).into()),
         }
@@ -1767,6 +1773,14 @@ pub struct ValidatorL1Stream {
     /// Annualized risk-free rate, e.g. `0.04` for 4%.
     #[serde(with = "rust_decimal::serde::str")]
     pub risk_free_rate: Decimal,
+}
+
+/// Validator vote to delist a perp (`validatorL1Vote`).
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ValidatorL1Vote {
+    /// Coin to delist, e.g. `PNUT`.
+    #[serde(rename = "D")]
+    pub delist: String,
 }
 
 /// Replace a single resting order (`modify`).
@@ -3110,6 +3124,12 @@ mod tests {
         let user_signed = |nonce: u64| (chain.arbitrum_id().to_owned(), chain, nonce);
 
         let cases: Vec<(&str, Action)> = vec![
+            (
+                "validatorL1Vote",
+                Action::ValidatorL1Vote(ValidatorL1Vote {
+                    delist: "PNUT".into(),
+                }),
+            ),
             (
                 "modify",
                 Action::Modify(ModifyAction {

@@ -153,9 +153,15 @@ pub struct SignerArgs {
     /// for L1 actions such as orders and outcome operations.
     #[arg(long, conflicts_with_all = ["trezor_path", "trezor_index"])]
     pub private_key: Option<String>,
-    /// Foundry keystore.
-    #[arg(long, env = "HYPECLI_KEYSTORE", conflicts_with_all = ["trezor_path", "trezor_index"])]
-    pub keystore: Option<String>,
+    /// Foundry keystore. Repeat it, or separate names with commas, to sign a
+    /// multisig action with several keystores at once.
+    #[arg(
+        long,
+        env = "HYPECLI_KEYSTORE",
+        value_delimiter = ',',
+        conflicts_with_all = ["trezor_path", "trezor_index"]
+    )]
+    pub keystore: Vec<String>,
     /// Keystore password. Otherwise it'll be prompted.
     #[arg(long, env = "HYPECLI_PASSWORD")]
     pub password: Option<String>,

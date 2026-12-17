@@ -23,8 +23,8 @@ use hypersdk::{
         Chain, HttpClient,
         api::{
             Action, ApproveAgent, CDepositAction, CSignerAction, CValidatorAction, CWithdrawAction,
-            TokenDelegateAction, ValidatorL1Stream, ValidatorNodeIp, ValidatorProfile,
-            ValidatorProfileChange, ValidatorRegistration,
+            TokenDelegateAction, ValidatorL1Stream, ValidatorL1Vote, ValidatorNodeIp,
+            ValidatorProfile, ValidatorProfileChange, ValidatorRegistration,
         },
     },
     hyperevm::{from_wei, to_wei},
@@ -68,6 +68,8 @@ pub enum ValidatorCmd {
     ApproveAgent(ApproveAgentCmd),
     /// Publish a validator risk-free rate vote for aligned quote assets (`validatorL1Stream`)
     VoteRate(VoteRateCmd),
+    /// Vote to delist a perp (`validatorL1Vote`)
+    Delist(DelistCmd),
 }
 
 impl ValidatorCmd {
@@ -87,6 +89,7 @@ impl ValidatorCmd {
             Self::Undelegate(cmd) => execute_delegate(cmd, true).await,
             Self::ApproveAgent(cmd) => cmd.run().await,
             Self::VoteRate(cmd) => cmd.run().await,
+            Self::Delist(cmd) => cmd.run().await,
         }
     }
 }
@@ -1131,5 +1134,30 @@ mod tests {
                 assert_eq!(outer.recover(chain).unwrap(), key1.address());
             }
         }
+    }
+}
+
+/// Submit a validator vote to delist a perp (`validatorL1Vote`).
+#[derive(Args, derive_more::Deref)]
+pub struct DelistCmd {
+    #[deref]
+    #[command(flatten)]
+    pub signer: ActionArgs,
+
+    /// Coin to delist, e.g. `PNUT`
+    #[arg(long)]
+    pub coin: String,
+}
+
+impl DelistCmd {
+    pub async fn run(self) -> anyhow::Result<()> {
+        let client = HttpClient::new(self.signer.chain);
+        let delist = self.coin.clone();
+        self.signer
+            .execute_default(client, |account, _| {
+                println!("Submitting validatorL1Vote to delist {delist} from {account}");
+                Action::ValidatorL1Vote(ValidatorL1Vote { delist })
+            })
+            .await
     }
 }

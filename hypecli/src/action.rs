@@ -69,6 +69,7 @@ mod tests {
             }
             Command::Validator(ValidatorCmd::ApproveAgent(cmd)) => cmd.signer,
             Command::Validator(ValidatorCmd::VoteRate(cmd)) => cmd.signer,
+            Command::Validator(ValidatorCmd::Delist(cmd)) => cmd.signer,
             _ => panic!("expected an action command"),
         }
     }
@@ -113,6 +114,7 @@ mod tests {
             "validator undelegate --validator 0x2222222222222222222222222222222222222222 --amount 100",
             "validator approve-agent --agent 0x2222222222222222222222222222222222222222 --name publisher",
             "validator vote-rate --rate 0.04",
+            "validator delist --coin PNUT",
         ];
         for case in cases {
             let mut args = vec!["hypecli"];
