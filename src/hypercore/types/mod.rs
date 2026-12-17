@@ -6019,22 +6019,15 @@ mod tests {
 
     /// A BTC trade on `side` (`"B"` or `"A"`), with or without its `users` pair.
     fn trade_fixture(side: &str, with_users: bool) -> Trade {
-        let mut json = serde_json::json!({
-            "coin": "BTC",
-            "side": side,
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000u64,
-            "hash": "0xabc123",
-            "tid": 42,
-        });
-        if with_users {
-            json["users"] = serde_json::json!([
-                "0x1111111111111111111111111111111111111111",
-                "0x2222222222222222222222222222222222222222"
-            ]);
-        }
-        serde_json::from_str(&json.to_string()).unwrap()
+        let users = if with_users {
+            r#","users":["0x1111111111111111111111111111111111111111","0x2222222222222222222222222222222222222222"]"#
+        } else {
+            ""
+        };
+        serde_json::from_str(&format!(
+            r#"{{"coin":"BTC","side":"{side}","px":"97000.0","sz":"0.5","time":1700000000000,"hash":"0xabc123","tid":42{users}}}"#
+        ))
+        .unwrap()
     }
 
     #[test]
@@ -6691,47 +6684,25 @@ mod tests {
             (TimeInForce::LiquidationMarket, "LiquidationMarket"),
         ];
         for (tif, wire) in cases {
-            assert_eq!(serde_json::to_value(tif).unwrap(), wire);
+            let json = format!("\"{wire}\"");
+            assert_eq!(serde_json::to_string(&tif).unwrap(), json);
             assert_eq!(
                 rmp_serde::to_vec_named(&tif).unwrap(),
                 rmp_serde::to_vec_named(wire).unwrap()
             );
-            let parsed: TimeInForce = serde_json::from_value(wire.into()).unwrap();
-            assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+            let parsed: TimeInForce = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
             let parsed: TimeInForce =
                 rmp_serde::from_slice(&rmp_serde::to_vec_named(wire).unwrap()).unwrap();
-            assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
         }
     }
 
     #[test]
     fn user_liquidation_field_names() {
-        let json = serde_json::json!({
-            "lid": 7,
-            "liquidator": "0x0000000000000000000000000000000000000001",
-            "liquidated_user": "0x0000000000000000000000000000000000000002",
-            "liquidated_ntl_pos": "1.5",
-            "liquidated_account_value": "2.5",
-        });
-        let liquidation: UserLiquidation = serde_json::from_value(json.clone()).unwrap();
-        let mut keys: Vec<_> = serde_json::to_value(&liquidation)
-            .unwrap()
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect();
-        keys.sort();
-        assert_eq!(
-            keys,
-            [
-                "lid",
-                "liquidated_account_value",
-                "liquidated_ntl_pos",
-                "liquidated_user",
-                "liquidator"
-            ]
-        );
+        let json = r#"{"lid":7,"liquidator":"0x0000000000000000000000000000000000000001","liquidated_user":"0x0000000000000000000000000000000000000002","liquidated_ntl_pos":"1.5","liquidated_account_value":"2.5"}"#;
+        let liquidation: UserLiquidation = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&liquidation).unwrap(), json);
     }
 
     #[test]
@@ -6767,76 +6738,51 @@ mod tests {
     /// Pins the field names of every `Incoming` struct variant with a multiword field.
     #[test]
     fn incoming_struct_variant_field_names() {
-        let user = "0x0000000000000000000000000000000000000001";
-        let margin = serde_json::json!({
-            "accountValue": "1",
-            "totalNtlPos": "0",
-            "totalRawUsd": "1",
-            "totalMarginUsed": "0",
-        });
-        let clearinghouse = serde_json::json!({
-            "marginSummary": margin,
-            "crossMarginSummary": margin,
-            "crossMaintenanceMarginUsed": "0",
-            "withdrawable": "1",
-            "assetPositions": [],
-            "time": 1,
-        });
-        let cases = [
-            (
-                "userFills",
-                serde_json::json!({"isSnapshot": true, "user": user, "fills": []}),
+        const USER: &str = "0x0000000000000000000000000000000000000001";
+        const MARGIN: &str =
+            r#"{"accountValue":"1","totalNtlPos":"0","totalRawUsd":"1","totalMarginUsed":"0"}"#;
+        let clearinghouse = format!(
+            r#"{{"marginSummary":{MARGIN},"crossMarginSummary":{MARGIN},"crossMaintenanceMarginUsed":"0","withdrawable":"1","assetPositions":[],"time":1}}"#
+        );
+        let frames = [
+            format!(
+                r#"{{"channel":"userFills","data":{{"isSnapshot":true,"user":"{USER}","fills":[]}}}}"#
             ),
-            (
-                "userHistoricalOrders",
-                serde_json::json!({"isSnapshot": true, "user": user, "orderHistory": []}),
+            format!(
+                r#"{{"channel":"userHistoricalOrders","data":{{"isSnapshot":true,"user":"{USER}","orderHistory":[]}}}}"#
             ),
-            (
-                "clearinghouseState",
-                serde_json::json!({"dex": "", "user": user, "clearinghouseState": clearinghouse}),
+            format!(
+                r#"{{"channel":"clearinghouseState","data":{{"dex":"","user":"{USER}","clearinghouseState":{clearinghouse}}}}}"#
             ),
-            (
-                "allDexsClearinghouseState",
-                serde_json::json!({"user": user, "clearinghouseStates": [["", clearinghouse]]}),
+            format!(
+                r#"{{"channel":"allDexsClearinghouseState","data":{{"user":"{USER}","clearinghouseStates":[["",{clearinghouse}]]}}}}"#
             ),
-            (
-                "spotState",
-                serde_json::json!({"user": user, "spotState": {"balances": []}}),
+            format!(
+                r#"{{"channel":"spotState","data":{{"user":"{USER}","spotState":{{"balances":[]}}}}}}"#
             ),
-            (
-                "twapStates",
-                serde_json::json!({"dex": "", "user": user, "states": []}),
+            format!(
+                r#"{{"channel":"twapStates","data":{{"dex":"","user":"{USER}","states":[]}}}}"#
             ),
-            (
-                "userFundings",
-                serde_json::json!({"isSnapshot": true, "user": user, "fundings": []}),
+            format!(
+                r#"{{"channel":"userFundings","data":{{"isSnapshot":true,"user":"{USER}","fundings":[]}}}}"#
             ),
-            (
-                "userNonFundingLedgerUpdates",
-                serde_json::json!({"isSnapshot": true, "user": user, "updates": []}),
+            format!(
+                r#"{{"channel":"userNonFundingLedgerUpdates","data":{{"isSnapshot":true,"user":"{USER}","updates":[]}}}}"#
             ),
         ];
-        for (channel, data) in cases {
-            let frame = serde_json::json!({"channel": channel, "data": data});
-            let incoming: Incoming = serde_json::from_value(frame).unwrap();
-            let out = serde_json::to_value(&incoming).unwrap();
-            assert_eq!(out["channel"], channel);
-            let mut got: Vec<_> = out["data"].as_object().unwrap().keys().cloned().collect();
-            let mut want: Vec<_> = data.as_object().unwrap().keys().cloned().collect();
-            got.sort();
-            want.sort();
-            assert_eq!(got, want, "{channel}");
+        for frame in frames {
+            let incoming: Incoming = serde_json::from_str(&frame).unwrap();
+            assert_eq!(serde_json::to_string(&incoming).unwrap(), frame);
         }
 
-        let aliased = serde_json::json!({
-            "channel": "userNonFundingLedgerUpdates",
-            "data": {"user": user, "nonFundingLedgerUpdates": [{"x": 1}]},
-        });
+        let aliased = format!(
+            r#"{{"channel":"userNonFundingLedgerUpdates","data":{{"user":"{USER}","nonFundingLedgerUpdates":[{{"x":1}}]}}}}"#
+        );
         let Incoming::UserNonFundingLedgerUpdates {
             is_snapshot,
             updates,
             ..
-        } = serde_json::from_value(aliased).unwrap()
+        } = serde_json::from_str(&aliased).unwrap()
         else {
             panic!("expected userNonFundingLedgerUpdates");
         };
@@ -6853,6 +6799,11 @@ mod tests {
 
         const USER: Address = address!("0x0000000000000000000000000000000000001234");
         const BUILDER: Address = address!("0x0000000000000000000000000000000000005678");
+
+        /// Pins the exact JSON text, key order included.
+        fn assert_wire(req: InfoRequest, expected: &str) {
+            assert_eq!(serde_json::to_string(&req).unwrap(), expected, "{req:?}");
+        }
 
         fn assert_json(req: InfoRequest, expected: serde_json::Value) {
             let serialized = serde_json::to_value(&req).unwrap();
@@ -7457,55 +7408,55 @@ mod tests {
 
         #[test]
         fn user_non_funding_ledger_updates_with_end_time() {
-            assert_json(
+            assert_wire(
                 InfoRequest::UserNonFundingLedgerUpdates {
                     user: USER,
                     start_time: 1000,
                     end_time: Some(2000),
                 },
-                serde_json::json!({"type": "userNonFundingLedgerUpdates", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000, "endTime": 2000}),
+                r#"{"type":"userNonFundingLedgerUpdates","user":"0x0000000000000000000000000000000000001234","startTime":1000,"endTime":2000}"#,
             );
         }
 
         #[test]
         fn user_borrow_lend_interest() {
-            assert_json(
+            assert_wire(
                 InfoRequest::UserBorrowLendInterest {
                     user: USER,
                     start_time: 1000,
                     end_time: None,
                 },
-                serde_json::json!({"type": "userBorrowLendInterest", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000}),
+                r#"{"type":"userBorrowLendInterest","user":"0x0000000000000000000000000000000000001234","startTime":1000}"#,
             );
-            assert_json(
+            assert_wire(
                 InfoRequest::UserBorrowLendInterest {
                     user: USER,
                     start_time: 1000,
                     end_time: Some(2000),
                 },
-                serde_json::json!({"type": "userBorrowLendInterest", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000, "endTime": 2000}),
+                r#"{"type":"userBorrowLendInterest","user":"0x0000000000000000000000000000000000001234","startTime":1000,"endTime":2000}"#,
             );
         }
 
         #[test]
         fn user_twap_slice_fills_by_time() {
-            assert_json(
+            assert_wire(
                 InfoRequest::UserTwapSliceFillsByTime {
                     user: USER,
                     start_time: 1000,
                     end_time: None,
                     aggregate_by_time: None,
                 },
-                serde_json::json!({"type": "userTwapSliceFillsByTime", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000}),
+                r#"{"type":"userTwapSliceFillsByTime","user":"0x0000000000000000000000000000000000001234","startTime":1000}"#,
             );
-            assert_json(
+            assert_wire(
                 InfoRequest::UserTwapSliceFillsByTime {
                     user: USER,
                     start_time: 1000,
                     end_time: Some(2000),
                     aggregate_by_time: Some(true),
                 },
-                serde_json::json!({"type": "userTwapSliceFillsByTime", "user": "0x0000000000000000000000000000000000001234", "startTime": 1000, "endTime": 2000, "aggregateByTime": true}),
+                r#"{"type":"userTwapSliceFillsByTime","user":"0x0000000000000000000000000000000000001234","startTime":1000,"endTime":2000,"aggregateByTime":true}"#,
             );
         }
     }
