@@ -3904,7 +3904,14 @@ mod tests {
     #[derive(Debug, Clone)]
     struct Received {
         path: String,
-        body: serde_json::Value,
+        body: String,
+    }
+
+    impl Received {
+        /// The body as the signed exchange request it should be.
+        fn action(&self) -> ActionRequest {
+            serde_json::from_str(&self.body).unwrap()
+        }
     }
 
     /// A local HTTP server that answers every request with one fixed reply.
@@ -3977,8 +3984,10 @@ mod tests {
                 .unwrap();
             if body.len() >= length {
                 let path = head.split_whitespace().nth(1).unwrap().to_owned();
-                let body = serde_json::from_str(body).unwrap();
-                return Received { path, body };
+                return Received {
+                    path,
+                    body: body.to_owned(),
+                };
             }
         }
     }
@@ -4106,10 +4115,11 @@ mod tests {
             .await
     }
 
-    fn assert_action(server: &Server, kind: &str) {
+    /// The action of the only request received, which must have gone to `/exchange`.
+    fn sent_action(server: &Server) -> Action {
         let request = server.request();
         assert_eq!(request.path, "/exchange");
-        assert_eq!(request.body["action"]["type"], kind, "{:?}", request.body);
+        request.action().action
     }
 
     #[tokio::test]
@@ -4120,7 +4130,7 @@ mod tests {
         let err = place(&server).await.unwrap_err();
         assert_eq!(err.message(), HTTP_500);
         assert_eq!(err.ids(), cloids);
-        assert_action(&server, "order");
+        assert!(matches!(sent_action(&server), Action::Order(_)));
 
         let err = place(&Server::start(200, NOT_JSON).await)
             .await
@@ -4151,7 +4161,7 @@ mod tests {
         let err = cancel(&server).await.unwrap_err();
         assert_eq!(err.message(), HTTP_500);
         assert_eq!(err.ids(), oids);
-        assert_action(&server, "cancel");
+        assert!(matches!(sent_action(&server), Action::Cancel(_)));
 
         let err = cancel(&Server::start(200, REJECTED).await)
             .await
@@ -4177,7 +4187,7 @@ mod tests {
         let err = cancel_by_cloid(&server).await.unwrap_err();
         assert_eq!(err.message(), HTTP_500);
         assert_eq!(err.ids(), cloids);
-        assert_action(&server, "cancelByCloid");
+        assert!(matches!(sent_action(&server), Action::CancelByCloid(_)));
 
         let err = cancel_by_cloid(&Server::start(200, REJECTED).await)
             .await
@@ -4204,7 +4214,7 @@ mod tests {
         let err = modify(&server).await.unwrap_err();
         assert_eq!(err.message(), HTTP_500);
         assert_eq!(err.ids(), ids);
-        assert_action(&server, "batchModify");
+        assert!(matches!(sent_action(&server), Action::BatchModify(_)));
 
         let err = modify(&Server::start(200, REJECTED).await)
             .await
@@ -4229,9 +4239,10 @@ mod tests {
         let err = multisig_place(&server).await.unwrap_err();
         assert_eq!(err.message(), HTTP_500);
         assert_eq!(err.ids(), cloids);
-        assert_action(&server, "multiSig");
-        let request = server.request();
-        assert_eq!(request.body["action"]["payload"]["action"]["type"], "order");
+        let Action::MultiSig(multisig) = sent_action(&server) else {
+            panic!("expected a multiSig action");
+        };
+        assert!(matches!(*multisig.payload.action, Action::Order(_)));
 
         let err = multisig_place(&Server::start(200, REJECTED).await)
             .await
@@ -4268,11 +4279,15 @@ mod tests {
             .unwrap();
         let request = server.request();
         assert_eq!(request.path, "/exchange");
-        assert_eq!(request.body["nonce"], 99);
-        assert_eq!(request.body["action"]["type"], "multiSig");
-        let inner = &request.body["action"]["payload"]["action"];
-        assert_eq!(inner["type"], "usdSend");
-        assert_eq!(inner["time"], 42);
+        let request = request.action();
+        assert_eq!(request.nonce, 99);
+        let Action::MultiSig(multisig) = request.action else {
+            panic!("expected a multiSig action");
+        };
+        let Action::UsdSend(inner) = *multisig.payload.action else {
+            panic!("expected a usdSend inner action");
+        };
+        assert_eq!(inner.time, 42);
 
         let err = Server::start(500, BOOM)
             .await
@@ -4306,12 +4321,16 @@ mod tests {
             .approve_agent(Address::repeat_byte(6), "bot".into())
             .await
             .unwrap();
-        let request = server.request();
-        assert_eq!(request.body["nonce"], 99);
-        let inner = &request.body["action"]["payload"]["action"];
-        assert_eq!(inner["type"], "approveAgent");
-        assert_eq!(inner["nonce"], 99);
-        assert_eq!(inner["agentName"], "bot");
+        let request = server.request().action();
+        assert_eq!(request.nonce, 99);
+        let Action::MultiSig(multisig) = request.action else {
+            panic!("expected a multiSig action");
+        };
+        let Action::ApproveAgent(inner) = *multisig.payload.action else {
+            panic!("expected an approveAgent inner action");
+        };
+        assert_eq!(inner.nonce, 99);
+        assert_eq!(inner.agent_name.as_deref(), Some("bot"));
     }
 
     #[tokio::test]
@@ -4325,7 +4344,7 @@ mod tests {
         let server = Server::start(500, BOOM).await;
         let err = server.client().send(req()).await.unwrap_err();
         assert_eq!(err.to_string(), HTTP_500);
-        assert_action(&server, "noop");
+        assert!(matches!(sent_action(&server), Action::Noop));
 
         let err = Server::start(200, NOT_JSON)
             .await
@@ -4367,12 +4386,12 @@ mod tests {
 
     #[tokio::test]
     async fn send_info_request_labels_its_errors() {
-        let req = serde_json::json!({ "type": "probe" });
+        let req = InfoRequest::ExchangeStatus;
 
         let server = Server::start(500, BOOM).await;
         let err = server
             .client()
-            .send_info_request::<serde_json::Value>("probe", &req)
+            .send_info_request::<ExchangeStatus>("probe", &req)
             .await
             .unwrap_err();
         assert_eq!(
@@ -4381,12 +4400,12 @@ mod tests {
         );
         let request = server.request();
         assert_eq!(request.path, "/info");
-        assert_eq!(request.body, req);
+        assert_eq!(request.body, r#"{"type":"exchangeStatus"}"#);
 
         let err = Server::start(200, NOT_JSON)
             .await
             .client()
-            .send_info_request::<serde_json::Value>("probe", &req)
+            .send_info_request::<ExchangeStatus>("probe", &req)
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "[probe] body=not json");
@@ -4405,7 +4424,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), HTTP_500);
-        assert_action(&server, "linkStakingUser");
+        assert!(matches!(sent_action(&server), Action::LinkStakingUser(_)));
 
         let server = Server::start(200, DEFAULT_OK).await;
         server
@@ -4413,7 +4432,7 @@ mod tests {
             .approve_agent(&signer(), Address::repeat_byte(6), String::new(), 1)
             .await
             .unwrap();
-        assert_action(&server, "approveAgent");
+        assert!(matches!(sent_action(&server), Action::ApproveAgent(_)));
     }
 
     #[tokio::test]
@@ -4424,7 +4443,9 @@ mod tests {
             .transfer_to_spot(&signer(), usdc(), Decimal::ONE, 1)
             .await
             .unwrap();
-        let to_spot = server.request().body["action"].clone();
+        let Action::SendAsset(to_spot) = sent_action(&server) else {
+            panic!("expected a sendAsset action");
+        };
 
         let server = Server::start(200, DEFAULT_OK).await;
         server
@@ -4432,12 +4453,13 @@ mod tests {
             .transfer_to_perps(&signer(), usdc(), Decimal::ONE, 1)
             .await
             .unwrap();
-        let to_perps = server.request().body["action"].clone();
+        let Action::SendAsset(to_perps) = sent_action(&server) else {
+            panic!("expected a sendAsset action");
+        };
 
-        assert_eq!(to_spot["type"], "sendAsset");
-        assert_eq!(to_spot["sourceDex"], to_perps["destinationDex"]);
-        assert_eq!(to_spot["destinationDex"], to_perps["sourceDex"]);
-        assert_eq!(to_spot["destinationDex"], "spot");
+        assert_eq!(to_spot.source_dex, to_perps.destination_dex);
+        assert_eq!(to_spot.destination_dex, to_perps.source_dex);
+        assert_eq!(to_spot.destination_dex, "spot");
 
         let client = Client::new(Chain::Mainnet);
         let err = client
@@ -4476,7 +4498,7 @@ mod tests {
         let (send, noop, info, link) = tokio::join!(
             client.send(req),
             client.noop(&signer, 1, None, None),
-            client.send_info_request::<serde_json::Value>("probe", &InfoRequest::ExchangeStatus),
+            client.send_info_request::<ExchangeStatus>("probe", &InfoRequest::ExchangeStatus),
             client.link_staking_user(&signer, Address::repeat_byte(5), false, 1),
         );
 
