@@ -6,7 +6,6 @@ mod earn;
 mod markets;
 mod morpho;
 mod multisig;
-mod multisig_session;
 mod orders;
 mod orders_list;
 mod outcome;

@@ -22,9 +22,12 @@ use tokio_util::codec::{FramedRead, FramedWrite};
 
 use crate::{
     SignerArgs,
-    multisig_session::{connecting_spinner, execute_multisig_action, proto, validate_proposal},
     utils::{self, find_signers},
 };
+
+pub(crate) mod session;
+
+use session::{connecting_spinner, execute_multisig_action, proto, validate_proposal};
 
 /// Multi-sig commands regardless of your location.
 ///

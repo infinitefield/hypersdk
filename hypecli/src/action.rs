@@ -9,7 +9,7 @@ use hypersdk::hypercore::{
 
 use crate::{
     SignerArgs,
-    multisig_session::execute_multisig_action,
+    multisig::session::execute_multisig_action,
     utils::{find_signer, find_signers},
 };
 
