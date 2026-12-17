@@ -1482,7 +1482,7 @@ impl PartialEq for SpotToken {
 impl Eq for SpotToken {}
 
 /// One side of an outcome market.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutcomeSideSpec {
     /// Side name (e.g., "Yes", "No")
@@ -1490,7 +1490,7 @@ pub struct OutcomeSideSpec {
 }
 
 /// Outcome market.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutcomeInfo {
     /// Outcome ID
@@ -1512,7 +1512,7 @@ pub struct OutcomeInfo {
 }
 
 /// Groups multiple outcomes into a question.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutcomeQuestion {
     /// Question ID
@@ -1578,7 +1578,7 @@ pub enum OutcomeQuestionState {
     /// The question has settled, sent as `{"settled": <question>}`
     Settled(u32),
     /// Any other shape, kept as raw JSON so nothing is dropped
-    Other(serde_json::Value),
+    Other(types::RawJson),
 }
 
 impl<'de> Deserialize<'de> for OutcomeQuestionState {
@@ -1597,7 +1597,14 @@ impl<'de> Deserialize<'de> for OutcomeQuestionState {
                     _ => None,
                 }
             });
-        Ok(known.unwrap_or(Self::Other(value)))
+        match known {
+            Some(known) => Ok(known),
+            None => value
+                .to_string()
+                .parse()
+                .map(Self::Other)
+                .map_err(serde::de::Error::custom),
+        }
     }
 }
 
@@ -1701,7 +1708,7 @@ fn outcome_markets(meta: &OutcomeMeta) -> Vec<OutcomeMarket> {
 /// Margin mode for a perpetual market.
 ///
 /// Determines how margin is managed across positions.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MarginMode {
     /// Strict isolated margin — position can only use its allocated margin.
@@ -1856,6 +1863,62 @@ mod tests {
         assert!(settled.question.is_some());
         // An outcome that has not settled, or does not exist, comes back as null.
         assert!(client.settled_outcome(999_999_999).await.unwrap().is_none());
+
+        // Hyper Foundation validator: stakes, delegates and earns rewards.
+        let validator = address!("0xa82fe73bbd768bc15d1ef2f6142a21ff8bd762ad");
+
+        let (meta, ctxs) = client.meta_and_asset_ctxs(None).await.unwrap();
+        assert_eq!(meta.universe.len(), ctxs.len());
+        let (spot_meta, spot_ctxs) = client.spot_meta_and_asset_ctxs().await.unwrap();
+        assert!(!spot_meta.tokens.is_empty() && !spot_ctxs.is_empty());
+        assert!(client.all_perp_metas().await.unwrap().len() > 1);
+        let _annotation = client.perp_annotation("BTC".into()).await.unwrap();
+        assert!(!client.perp_concise_annotations().await.unwrap().is_empty());
+        let _deploys = client.spot_deploy_state(user).await.unwrap();
+        assert!(!client.portfolio(user).await.unwrap().is_empty());
+        let _referral = client.referral(user).await.unwrap();
+        assert!(
+            !client
+                .delegator_history(validator)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !client
+                .delegator_rewards(validator)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let _lending = client.borrow_lend_user_state(user).await.unwrap();
+        let _reserve = client.borrow_lend_reserve_state(0).await.unwrap();
+        assert!(
+            !client
+                .all_borrow_lend_reserve_states()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let _interest = client
+            .user_borrow_lend_interest(user, 0, None)
+            .await
+            .unwrap();
+        assert!(!client.outcome_templates().await.unwrap().is_empty());
+        let _orders = client.simple_open_orders(user).await.unwrap();
+        assert!(!client.leading_vaults(user).await.unwrap().is_empty());
+        let _subaccounts = client.subaccounts2(user).await.unwrap();
+        let _twaps = client.twap_history(user).await.unwrap();
+        let _votes = client.validator_l1_votes().await.unwrap();
+        assert!(!client.validator_summaries().await.unwrap().is_empty());
+        let _new_vaults = client.vault_summaries().await.unwrap();
+        let snapshot = client.web_data2(user, None).await.unwrap();
+        assert_eq!(snapshot.user, user);
+        let _ledger = client
+            .user_non_funding_ledger_updates(user, 0, None)
+            .await
+            .unwrap();
+        let _fees = client.user_fees(validator).await.unwrap();
     }
 
     #[cfg(feature = "http")]
@@ -2684,7 +2747,7 @@ mod tests {
         let state: OutcomeQuestionState = serde_json::from_str(r#"{"paused": 5}"#).unwrap();
         assert_eq!(
             state,
-            OutcomeQuestionState::Other(serde_json::json!({"paused": 5}))
+            OutcomeQuestionState::Other(r#"{"paused":5}"#.parse().unwrap())
         );
     }
 }

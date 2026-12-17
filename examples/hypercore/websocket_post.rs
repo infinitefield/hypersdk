@@ -24,10 +24,9 @@ use std::collections::HashMap;
 use futures::StreamExt;
 use hypersdk::hypercore::{
     self as hypercore,
-    types::{Incoming, PostRequest, PostResponsePayload},
+    types::{Incoming, L2Book, PostRequest, PostResponsePayload},
     ws::Event,
 };
-use serde_json::json;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -40,10 +39,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     pending.insert(1, "meta");
     pending.insert(2, "l2Book(BTC)");
 
-    ws.post(1, PostRequest::Info(json!({ "type": "meta" })));
+    ws.post(1, PostRequest::Info(r#"{"type":"meta"}"#.parse()?));
     ws.post(
         2,
-        PostRequest::Info(json!({ "type": "l2Book", "coin": "BTC" })),
+        PostRequest::Info(r#"{"type":"l2Book","coin":"BTC"}"#.parse()?),
     );
 
     while let Some(event) = ws.next().await {
@@ -53,10 +52,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let label = pending.remove(&post.id).unwrap_or("<unknown id>");
         match post.response {
-            PostResponsePayload::Info(value) => {
-                // The result sits under `data`; `type` echoes the info request type.
-                let summary = serde_json::to_string(&value["data"])?;
-                let head: String = summary.chars().take(90).collect();
+            // `kind` echoes the info request type. Parse `data` as the type that request returns.
+            PostResponsePayload::Info(info) if info.kind == "l2Book" => {
+                let book: L2Book = info.parse()?;
+                println!("[{}] {label}: {} levels", post.id, book.levels.len());
+            }
+            PostResponsePayload::Info(info) => {
+                let head: String = info.data.get().chars().take(90).collect();
                 println!("[{}] {label}: {head}...", post.id);
             }
             PostResponsePayload::Action(response) => {

@@ -258,7 +258,8 @@ reqwest = { version = "0.13.5", optional = true, features = ["json"] }
 rmp-serde = "1.3.1"
 rust_decimal = { version = "1.43.0", features = ["macros", "maths", "serde", "serde-with-str"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["raw_value"] }
+serde-transcode = "1.2.0"
 serde_with = { version = "3.25.0", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", optional = true, default-features = false, features = ["macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7.20", optional = true, default-features = false, features = ["rt"] }

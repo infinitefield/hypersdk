@@ -93,7 +93,27 @@ use crate::hypercore::{Cloid, OidOrCloid, SpotToken};
 
 pub mod api;
 pub mod deploy;
+mod info;
+mod ledger;
+mod raw_json;
 pub(super) mod solidity;
+
+pub use info::{
+    BorrowLendBalance, BorrowLendHealth, BorrowLendInterest, BorrowLendReserveState,
+    BorrowLendTokenState, BorrowLendUserState, DelegatorDelta, DelegatorEvent, DelegatorReward,
+    DelegatorRewardSource, EvmContract, GrowthMode, LeadingVault, OutcomeMetaUpdate,
+    OutcomeTemplate, OutcomeTemplateRole, PerpAnnotation, PerpAssetMeta, PerpConciseAnnotation,
+    PerpMeta, Referral, ReferralRewardState, ReferralState, ReferralTokenState, ReferredBy,
+    ReferredUser, ReferrerState, RewardHistoryEntry, SimpleOpenOrder, SpotDeployState,
+    SpotDeployTokenState, SpotMeta, SpotPairMeta, SpotTokenMeta, SubAccountAllDexs,
+    ValidatorL1Vote, ValidatorStats, ValidatorSummary, VaultSummary, WebData2, WebData3,
+    WebData3PerpDexState, WebData3UserState, WithdrawalPhase,
+};
+pub use ledger::{
+    AssetSend, GasPayment, Hip3LiquidatorTransfer, LedgerEntry, LedgerLiquidation, LedgerUpdate,
+    LiquidatedPosition, SpotTransfer, VaultDelta, VaultWithdrawal,
+};
+pub use raw_json::RawJson;
 
 // Re-export important raw types for convenience
 pub use api::{
@@ -102,6 +122,27 @@ pub use api::{
     Response, TokenDelegateAction, TrailingStop, TrailingStopRetracement, TwapOrderParams,
     UsdClassTransferAction, UserDexAbstractionAction, UserSetAbstractionAction, Withdraw3Action,
 };
+
+/// Deserializes an enum tagged by `type`, keeping a `type` it does not know as raw JSON.
+///
+/// `known` is the derived deserializer of an enum declared with `#[serde(remote = "Self")]`.
+/// Only an unknown tag falls back to `unknown`: a known tag whose fields do not parse is an
+/// error, so a change to a modelled shape shows up instead of hiding in the fallback.
+fn deserialize_tagged_or_unknown<'de, D, T>(
+    deserializer: D,
+    known: fn(&mut serde_json::Deserializer<serde_json::de::StrRead<'_>>) -> serde_json::Result<T>,
+    unknown: fn(RawJson) -> T,
+) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = RawJson::deserialize(deserializer)?;
+    match known(&mut serde_json::Deserializer::from_str(raw.get())) {
+        Ok(parsed) => Ok(parsed),
+        Err(err) if err.to_string().starts_with("unknown variant") => Ok(unknown(raw)),
+        Err(err) => Err(D::Error::custom(err)),
+    }
+}
 
 fn decimal_from_json_value(value: &serde_json::Value) -> Result<Decimal, String> {
     match value {
@@ -319,9 +360,27 @@ pub enum Outgoing {
 #[serde(rename_all = "camelCase")]
 pub enum PostRequest {
     /// An info request body, the same JSON that `/info` accepts.
-    Info(serde_json::Value),
+    Info(RawJson),
     /// A signed action, the same body that `/exchange` accepts.
     Action(Box<ActionRequest>),
+}
+
+/// Reply to a [`PostRequest::Info`], one level deeper than the HTTP response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostInfoResponse {
+    /// The info request type, e.g. `"l2Book"`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// What `/info` would have returned.
+    pub data: RawJson,
+}
+
+impl PostInfoResponse {
+    /// Parses [`Self::data`] as the response type of the request that was posted, e.g.
+    /// [`L2Book`] for an `l2Book` request.
+    pub fn parse<T: serde::de::DeserializeOwned>(&self) -> serde_json::Result<T> {
+        self.data.parse()
+    }
 }
 
 /// Server reply to an [`Outgoing::Post`], delivered as [`Incoming::Post`].
@@ -339,10 +398,7 @@ pub struct PostResponse {
 #[serde(rename_all = "camelCase")]
 pub enum PostResponsePayload {
     /// Response to a [`PostRequest::Info`].
-    ///
-    /// Note this is wrapped one level deeper than the HTTP response: the value is
-    /// `{"type": <the info request type>, "data": <what /info would have returned>}`.
-    Info(serde_json::Value),
+    Info(PostInfoResponse),
     /// Response to a [`PostRequest::Action`].
     Action(Response),
     /// The request failed. Mirrors the HTTP status code and description.
@@ -684,16 +740,14 @@ pub enum Incoming {
     },
     /// User notification
     Notification { notification: String },
-    /// Frontend aggregate user snapshot v3 (dynamic schema)
-    WebData3 {
-        #[serde(flatten)]
-        data: serde_json::Value,
-    },
+    /// Aggregate account snapshot for the frontend.
+    WebData3(WebData3),
     /// Active TWAP order states
     TwapStates {
         dex: Option<String>,
         user: Address,
-        states: Vec<(u64, serde_json::Value)>,
+        /// Active TWAP orders by TWAP ID.
+        states: Vec<(u64, TwapState)>,
     },
     /// Real-time user funding updates
     UserFundings {
@@ -708,7 +762,7 @@ pub enum Incoming {
         is_snapshot: bool,
         user: Address,
         #[serde(alias = "nonFundingLedgerUpdates")]
-        updates: Vec<serde_json::Value>,
+        updates: Vec<LedgerEntry>,
     },
     /// Asset contexts across all DEXs
     AllDexsAssetCtxs {
@@ -722,8 +776,8 @@ pub enum Incoming {
         #[serde(deserialize_with = "deserialize_base64_deflate_json")]
         HashMap<String, FastAssetCtx>,
     ),
-    /// Outcome market metadata updates
-    OutcomeMetaUpdates(serde_json::Value),
+    /// Outcome markets created and settled.
+    OutcomeMetaUpdates(Vec<OutcomeMetaUpdate>),
     /// The server rejected a request, most often a subscription it no longer supports.
     ///
     /// Carries the offending request echoed back. Without this variant a removed
@@ -1639,7 +1693,7 @@ pub enum UserEvent {
         non_user_cancel: Vec<NonUserCancel>,
     },
     /// Unknown user event payload (forward-compatible fallback).
-    Unknown(serde_json::Value),
+    Unknown(RawJson),
 }
 
 /// Funding payment event in `userEvents` and `userFundings`.
@@ -1790,7 +1844,11 @@ pub struct TwapState {
 pub struct TwapHistory {
     pub state: TwapState,
     pub status: TwapHistoryStatus,
+    /// Unix time in seconds, unlike `state.timestamp`, which is in milliseconds.
     pub time: u64,
+    /// ID of the TWAP order. Sent by `twapHistory`, not by the `userTwapHistory` feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twap_id: Option<u64>,
 }
 
 /// `userTwapHistory` feed payload.
@@ -2909,9 +2967,11 @@ impl PositionData {
 pub enum LeverageType {
     /// Cross-margin mode (shared margin across positions)
     #[display("cross")]
+    #[serde(alias = "Cross")]
     Cross,
     /// Isolated-margin mode (dedicated margin per position)
     #[display("isolated")]
+    #[serde(alias = "Isolated")]
     Isolated,
 }
 
@@ -3214,9 +3274,9 @@ pub struct UserBalance {
 #[serde(rename_all = "camelCase")]
 pub struct UserFees {
     /// Daily user volume breakdown by date.
-    pub daily_user_vlm: serde_json::Value,
+    pub daily_user_vlm: Vec<DailyUserVolume>,
     /// Fee schedule details.
-    pub fee_schedule: serde_json::Value,
+    pub fee_schedule: FeeSchedule,
     /// Effective perpetual maker fee rate.
     #[serde(rename = "userAddRate")]
     pub maker_rate: Decimal,
@@ -3232,20 +3292,103 @@ pub struct UserFees {
     /// Active referral discount applied to the user.
     pub active_referral_discount: Decimal,
     /// Whether the user is in a fee trial period.
+    ///
+    /// Kept raw: it has been `null` for every account observed, so its shape is unknown.
     #[serde(default)]
-    pub trial: Option<serde_json::Value>,
+    pub trial: Option<RawJson>,
     /// Link to staking discount.
     #[serde(default)]
-    pub staking_link: Option<serde_json::Value>,
+    pub staking_link: Option<StakingLink>,
     /// Active staking discount.
     #[serde(default)]
-    pub active_staking_discount: Option<serde_json::Value>,
+    pub active_staking_discount: Option<StakingDiscountTier>,
     /// Fee trial escrow.
     #[serde(default)]
     pub fee_trial_escrow: Option<String>,
     /// Next trial available timestamp.
     #[serde(default)]
     pub next_trial_available_timestamp: Option<u64>,
+}
+
+/// A user's volume on one day, in [`UserFees`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyUserVolume {
+    /// Day as `YYYY-MM-DD`.
+    pub date: String,
+    /// The user's taker volume.
+    pub user_cross: Decimal,
+    /// The user's maker volume.
+    pub user_add: Decimal,
+    /// Total exchange volume.
+    pub exchange: Decimal,
+}
+
+/// The exchange's fee schedule, in [`UserFees`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeeSchedule {
+    /// Base perp taker rate.
+    pub cross: Decimal,
+    /// Base perp maker rate.
+    pub add: Decimal,
+    /// Base spot taker rate.
+    pub spot_cross: Decimal,
+    /// Base spot maker rate.
+    pub spot_add: Decimal,
+    pub tiers: FeeTiers,
+    pub referral_discount: Decimal,
+    pub staking_discount_tiers: Vec<StakingDiscountTier>,
+}
+
+/// Volume and maker tiers of a [`FeeSchedule`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeeTiers {
+    pub vip: Vec<VipFeeTier>,
+    pub mm: Vec<MakerFeeTier>,
+}
+
+/// A fee tier reached by volume.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VipFeeTier {
+    /// 14-day volume from which the tier applies.
+    pub ntl_cutoff: Decimal,
+    pub cross: Decimal,
+    pub add: Decimal,
+    pub spot_cross: Decimal,
+    pub spot_add: Decimal,
+}
+
+/// A maker rebate tier reached by share of exchange maker volume.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MakerFeeTier {
+    pub maker_fraction_cutoff: Decimal,
+    pub add: Decimal,
+}
+
+/// A fee discount reached by staking.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StakingDiscountTier {
+    /// Stake, in basis points of the HYPE max supply, from which the tier applies.
+    pub bps_of_max_supply: Decimal,
+    pub discount: Decimal,
+}
+
+/// The account a user's staking is linked with for fee discounts, in [`UserFees`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum StakingLink {
+    /// The user trades, and its discount comes from `staking_user`'s stake.
+    TradingUser { staking_user: Address },
+    /// The user stakes, and its stake discounts `trading_user`'s fees.
+    StakingUser { trading_user: Address },
 }
 
 /// User rate limit information.
@@ -3265,9 +3408,10 @@ pub struct UserRateLimit {
 pub struct ExchangeStatus {
     /// Server time in milliseconds.
     pub time: u64,
-    /// Set while the exchange is in a degraded or restricted mode.
+    /// Set while the exchange is in a degraded or restricted mode. Kept raw: it has been
+    /// `null` whenever observed, so its shape is unknown.
     #[serde(default)]
-    pub special_statuses: Option<serde_json::Value>,
+    pub special_statuses: Option<RawJson>,
 }
 
 /// Whether an account has accepted terms and is allowed to trade, from `legalCheck`.
@@ -3428,7 +3572,7 @@ pub struct DelegatorSummary {
 }
 
 /// Perp deploy auction status.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeployAuctionStatus {
     pub start_time_seconds: u64,
@@ -3445,8 +3589,9 @@ pub struct PerpDexLimits {
     pub total_oi_cap: Option<Decimal>,
     pub oi_sz_cap_per_perp: Option<Decimal>,
     pub max_transfer_ntl: Option<Decimal>,
+    /// Open interest cap by coin.
     #[serde(default)]
-    pub coin_to_oi_cap: Option<serde_json::Value>,
+    pub coin_to_oi_cap: Option<Vec<(String, Decimal)>>,
 }
 
 /// HIP-3 DEX status.
@@ -3579,7 +3724,7 @@ pub enum SubDeployerPermission {
     },
     /// Any other shape, including a `hip3Star` object with extra fields, kept as raw JSON so
     /// nothing is dropped.
-    Other(Value),
+    Other(RawJson),
 }
 
 impl fmt::Display for SubDeployerPermission {
@@ -3607,7 +3752,7 @@ impl<'de> Deserialize<'de> for SubDeployerPermission {
         Ok(match (value, hip3_star) {
             (Value::String(action), _) => Self::PerpDeploy(action),
             (_, Some(action)) => Self::Hip3Star { action },
-            (value, None) => Self::Other(value),
+            (value, None) => Self::Other(value.to_string().parse().map_err(D::Error::custom)?),
         })
     }
 }
@@ -3717,7 +3862,7 @@ pub struct TokenDetails {
     #[serde(default)]
     pub prev_day_px: Option<Decimal>,
     #[serde(default)]
-    pub genesis: Option<serde_json::Value>,
+    pub genesis: Option<TokenGenesis>,
     #[serde(default)]
     pub deployer: Option<Address>,
     /// Gas paid in the deploy auction, in HYPE.
@@ -3729,9 +3874,21 @@ pub struct TokenDetails {
     #[serde(default)]
     pub seeded_usdc: Option<Decimal>,
     #[serde(default)]
-    pub future_emissions: Option<serde_json::Value>,
+    pub future_emissions: Option<Decimal>,
+    /// Balances left out of the circulating supply, such as burn addresses.
     #[serde(default)]
-    pub non_circulating_user_balances: Option<serde_json::Value>,
+    pub non_circulating_user_balances: Option<Vec<(Address, Decimal)>>,
+}
+
+/// Genesis balances of a token, in [`TokenDetails`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenGenesis {
+    pub user_balances: Vec<(Address, Decimal)>,
+    /// Balances given to holders of existing tokens, by token index.
+    pub existing_token_balances: Vec<(u32, Decimal)>,
+    #[serde(default)]
+    pub blacklist_users: Vec<Address>,
 }
 
 /// Deploy time of a token in [`TokenDetails`].
@@ -4049,7 +4206,7 @@ impl From<RawGossipPriorityAuctionStatus> for GossipPriorityAuctionStatus {
 }
 
 /// Vault relationship type.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultRelationship {
     /// Type of relationship
@@ -4072,7 +4229,7 @@ pub enum VaultRelationshipType {
 /// Vault portfolio data for a specific time period.
 ///
 /// Contains historical account value and PnL data.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultPortfolio {
     /// Historical account values as (timestamp_ms, value) pairs
@@ -4596,9 +4753,6 @@ pub(super) enum InfoRequest {
     LegalCheck {
         user: Address,
     },
-    /// Accounts currently eligible for liquidation.
-    /// This request currently returns HTTP 422 on mainnet and testnet.
-    Liquidatable,
     /// One margin table by id, giving its tiers and max leverage.
     MarginTable {
         id: u32,
@@ -5247,7 +5401,7 @@ mod tests {
         let incoming: Incoming = serde_json::from_str(json).unwrap();
         match incoming {
             Incoming::UserEvents(UserEvent::Unknown(raw)) => {
-                assert_eq!(raw["mystery"]["field"], 1);
+                assert_eq!(raw.get(), r#"{"mystery":{"field":1}}"#);
             }
             _ => assert!(false, "Expected Incoming::UserEvents::Unknown"),
         }
@@ -5487,23 +5641,75 @@ mod tests {
     }
 
     #[test]
-    fn test_incoming_web_data3_raw_payload() {
+    fn test_incoming_web_data3() {
         let json = r#"{
             "channel":"webData3",
             "data":{
-                "clearinghouseState":{"time":1710002000000},
-                "openOrders":[{"oid":1234}]
+                "userState":{
+                    "agentAddress":null,
+                    "agentValidUntil":null,
+                    "cumLedger":"-5.5",
+                    "serverTime":1710002000000,
+                    "isVault":false,
+                    "user":"0x0000000000000000000000000000000000000001",
+                    "abstraction":"unifiedAccount"
+                },
+                "perpDexStates":[
+                    {"totalVaultEquity":"12.5","perpsAtOpenInterestCap":["BTC"],"leadingVaults":[]},
+                    {"totalVaultEquity":"0.0"}
+                ]
             }
         }"#;
 
         let incoming: Incoming = serde_json::from_str(json).unwrap();
-        match incoming {
-            Incoming::WebData3 { data: payload } => {
-                assert_eq!(payload["clearinghouseState"]["time"], 1710002000000u64);
-                assert_eq!(payload["openOrders"][0]["oid"], 1234u64);
-            }
-            _ => assert!(false, "Expected Incoming::WebData3"),
-        }
+        let Incoming::WebData3(data) = incoming else {
+            panic!("expected Incoming::WebData3");
+        };
+        assert_eq!(data.user_state.server_time, 1710002000000);
+        assert_eq!(
+            data.user_state.abstraction,
+            Some(AbstractionMode::UnifiedAccount)
+        );
+        assert_eq!(data.perp_dex_states.len(), 2);
+        assert_eq!(
+            data.perp_dex_states[0].perps_at_open_interest_cap,
+            Some(vec!["BTC".to_string()])
+        );
+        assert!(data.perp_dex_states[1].leading_vaults.is_none());
+    }
+
+    #[test]
+    fn test_incoming_outcome_meta_updates() {
+        let json = r#"{
+            "channel":"outcomeMetaUpdates",
+            "data":[
+                {"outcomeSettled":75453},
+                {"outcomeCreated":{"outcome":75454,"name":"Recurring","description":"d","sideSpecs":[{"name":"Yes"},{"name":"No"}],"quoteToken":"USDC","venue":"out"}},
+                {"questionSettled":12},
+                {"somethingNew":{"a":1}}
+            ]
+        }"#;
+
+        let incoming: Incoming = serde_json::from_str(json).unwrap();
+        let Incoming::OutcomeMetaUpdates(updates) = incoming else {
+            panic!("expected Incoming::OutcomeMetaUpdates");
+        };
+        assert!(matches!(
+            updates[0],
+            OutcomeMetaUpdate::OutcomeSettled(75453)
+        ));
+        let OutcomeMetaUpdate::OutcomeCreated(created) = &updates[1] else {
+            panic!("expected OutcomeCreated");
+        };
+        assert_eq!(created.outcome, 75454);
+        assert_eq!(created.venue.as_deref(), Some("out"));
+        assert!(matches!(updates[2], OutcomeMetaUpdate::QuestionSettled(12)));
+        let OutcomeMetaUpdate::Unknown(raw) = &updates[3] else {
+            panic!("expected Unknown");
+        };
+        assert_eq!(raw.get(), r#"{"somethingNew":{"a":1}}"#);
+        // A known kind with a changed shape is an error rather than Unknown.
+        assert!(serde_json::from_str::<OutcomeMetaUpdate>(r#"{"outcomeSettled":"x"}"#).is_err());
     }
 
     /// A rejected subscription has to reach the caller, not just the log. This is the frame
@@ -5856,8 +6062,11 @@ mod tests {
             }),
             serde_json::json!({"hip3Star": "order"})
         );
-        let raw = serde_json::json!({"somethingNew": [1, 2]});
-        assert_eq!(to_json(SubDeployerPermission::Other(raw.clone())), raw);
+        let raw: RawJson = r#"{"somethingNew":[1,2]}"#.parse().unwrap();
+        assert_eq!(
+            serde_json::to_string(&SubDeployerPermission::Other(raw)).unwrap(),
+            r#"{"somethingNew":[1,2]}"#
+        );
     }
 
     #[test]
@@ -5925,7 +6134,7 @@ mod tests {
         ] {
             assert_eq!(
                 parse(json),
-                SubDeployerPermission::Other(serde_json::from_str(json).unwrap()),
+                SubDeployerPermission::Other(json.parse().unwrap()),
                 "{json}"
             );
         }
@@ -6374,7 +6583,6 @@ mod tests {
             InfoRequest::IsVip { user: USER },
             InfoRequest::LeadingVaults { user: USER },
             InfoRequest::LegalCheck { user: USER },
-            // Liquidatable is deprecated and returns HTTP 422 on mainnet and testnet.
             InfoRequest::MarginTable { id: 50 },
             InfoRequest::MaxMarketOrderNtls,
             InfoRequest::PreTransferCheck {
@@ -6776,7 +6984,7 @@ mod tests {
         }
 
         let aliased = format!(
-            r#"{{"channel":"userNonFundingLedgerUpdates","data":{{"user":"{USER}","nonFundingLedgerUpdates":[{{"x":1}}]}}}}"#
+            r#"{{"channel":"userNonFundingLedgerUpdates","data":{{"user":"{USER}","nonFundingLedgerUpdates":[{{"time":1,"hash":"0x01","delta":{{"type":"deposit","usdc":"1.0"}}}}]}}}}"#
         );
         let Incoming::UserNonFundingLedgerUpdates {
             is_snapshot,

@@ -151,9 +151,12 @@ async fn main() -> anyhow::Result<()> {
                         data.coin, data.leverage.leverage_type, data.leverage.value, max_sz, avail
                     );
                 }
-                Incoming::WebData3 { data: payload } => {
-                    let keys = payload.as_object().map(|m| m.len()).unwrap_or(0);
-                    println!("webData3: object_keys={}", keys);
+                Incoming::WebData3(snapshot) => {
+                    println!(
+                        "webData3: cum_ledger={} perp_dexs={}",
+                        snapshot.user_state.cum_ledger,
+                        snapshot.perp_dex_states.len()
+                    );
                 }
                 Incoming::UserHistoricalOrders {
                     is_snapshot,
