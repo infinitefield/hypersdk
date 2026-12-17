@@ -3640,7 +3640,7 @@ impl From<String> for SubDeployerPermission {
 
 /// A user's state on every HIP-3\* venue that has approved them, from the `userStarState`
 /// info request. HIP-3\* venues are testnet-only.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserStarState {
     /// One entry per venue that has approved the user, including venues that have since

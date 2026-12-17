@@ -2184,7 +2184,9 @@ impl Client {
     /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/hip-3-deployer-actions#reading-state>
     pub async fn user_star_state(&self, user: Address) -> Result<UserStarState> {
         let req = InfoRequest::UserStarState { user };
-        self.send_info_request("user_star_state", &req).await
+        // The exchange answers `null`, not an empty state, for a user no venue has approved.
+        let state: Option<UserStarState> = self.send_info_request("user_star_state", &req).await?;
+        Ok(state.unwrap_or_default())
     }
 
     /// Returns all DEXs' meta + asset contexts.

@@ -2120,6 +2120,22 @@ mod tests {
 
     #[cfg(feature = "http")]
     #[tokio::test]
+    async fn user_star_state_is_empty_when_the_exchange_answers_null() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // What the exchange answers for a user no HIP-3* venue has approved.
+        tokio::spawn(serve_info_fixtures(
+            listener,
+            vec![("userStarState", "null")],
+        ));
+
+        let client = hypercore::testnet().with_url(url.parse().unwrap());
+        let state = client.user_star_state(Address::ZERO).await.unwrap();
+        assert!(state.dex_to_state.is_empty());
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
     async fn subaccounts_is_empty_when_the_exchange_answers_null() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
