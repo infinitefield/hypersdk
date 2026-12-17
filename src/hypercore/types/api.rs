@@ -1223,7 +1223,10 @@ impl AbstractionMode {
     }
 }
 
-fn serialize_abstraction_api<S>(mode: &AbstractionMode, serializer: S) -> Result<S::Ok, S::Error>
+pub(super) fn serialize_abstraction_api<S>(
+    mode: &AbstractionMode,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
@@ -1231,7 +1234,7 @@ where
 }
 
 /// Accepts both the API string and the short agent code.
-fn deserialize_abstraction<'de, D>(deserializer: D) -> Result<AbstractionMode, D::Error>
+pub(super) fn deserialize_abstraction<'de, D>(deserializer: D) -> Result<AbstractionMode, D::Error>
 where
     D: serde::Deserializer<'de>,
 {

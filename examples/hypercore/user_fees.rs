@@ -26,7 +26,12 @@ async fn main() -> anyhow::Result<()> {
     let fees = client.user_fees(args.user).await?;
 
     println!("User: {:?}", args.user);
-    println!("Daily volume: {}", fees.daily_user_vlm);
+    if let Some(day) = fees.daily_user_vlm.last() {
+        println!(
+            "Volume on {}: {} taker, {} maker",
+            day.date, day.user_cross, day.user_add
+        );
+    }
     println!("Perp maker rate: {}", fees.maker_rate);
     println!("Perp taker rate: {}", fees.taker_rate);
     println!("Spot maker rate: {}", fees.spot_maker_rate);

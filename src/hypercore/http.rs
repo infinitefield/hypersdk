@@ -76,14 +76,18 @@ use crate::hypercore::{
     mainnet_url, testnet_url,
     types::{
         AbstractionMode, ActiveAssetData, AgentSendAsset, BasicOrder, BatchCancel,
-        BatchCancelCloid, BatchModify, BatchOrder, ClearinghouseState, Delegation,
+        BatchCancelCloid, BatchModify, BatchOrder, BorrowLendInterest, BorrowLendReserveState,
+        BorrowLendUserState, ClearinghouseState, Delegation, DelegatorEvent, DelegatorReward,
         DelegatorSummary, DeployAuctionStatus, ExchangeStatus, Fill, FundingRate, InfoRequest,
-        L2Book, LegalCheck, MarginTable, OrderGrouping, OrderRequest, OrderResponseStatus,
-        OrderTypePlacement, OrderUpdate, PerpDexDetails, PerpDexLimits, PerpDexStatus,
-        PreTransferCheck, PredictedFundingVenue, ScheduleCancel, SendAsset, SendToken, SpotSend,
-        SubAccount, TimeInForce, TokenDetails, Trade, TwapSliceFill, UsdSend, UsdcRouting,
-        UserBalance, UserFees, UserFundingEntry, UserRateLimit, UserRole, UserSetAbstractionAction,
-        UserStarState, UserVaultEquity, VaultDetails,
+        L2Book, LeadingVault, LedgerEntry, LegalCheck, MarginTable, OrderGrouping, OrderRequest,
+        OrderResponseStatus, OrderTypePlacement, OrderUpdate, OutcomeTemplate, PerpAnnotation,
+        PerpAssetCtx, PerpConciseAnnotation, PerpDexDetails, PerpDexLimits, PerpDexStatus,
+        PerpMeta, PreTransferCheck, PredictedFundingVenue, Referral, ScheduleCancel, SendAsset,
+        SendToken, SimpleOpenOrder, SpotDeployState, SpotMeta, SpotSend, SubAccount,
+        SubAccountAllDexs, TimeInForce, TokenDetails, Trade, TwapHistory, TwapSliceFill, UsdSend,
+        UsdcRouting, UserBalance, UserFees, UserFundingEntry, UserRateLimit, UserRole,
+        UserSetAbstractionAction, UserStarState, UserVaultEquity, ValidatorL1Vote,
+        ValidatorSummary, VaultDetails, VaultPortfolio, VaultSummary, WebData2, WsSpotAssetCtx,
     },
 };
 
@@ -2057,14 +2061,17 @@ impl Client {
         url
     }
 
-    /// Returns combined perpetual metadata and asset contexts.
-    pub async fn meta_and_asset_ctxs(&self, dex: Option<String>) -> Result<serde_json::Value> {
+    /// Returns perp metadata and asset contexts, aligned by index.
+    pub async fn meta_and_asset_ctxs(
+        &self,
+        dex: Option<String>,
+    ) -> Result<(PerpMeta, Vec<PerpAssetCtx>)> {
         let req = InfoRequest::MetaAndAssetCtxs { dex };
         self.send_info_request("meta_and_asset_ctxs", &req).await
     }
 
-    /// Returns combined spot metadata and asset contexts.
-    pub async fn spot_meta_and_asset_ctxs(&self) -> Result<serde_json::Value> {
+    /// Returns spot metadata and asset contexts.
+    pub async fn spot_meta_and_asset_ctxs(&self) -> Result<(SpotMeta, Vec<WsSpotAssetCtx>)> {
         let req = InfoRequest::SpotMetaAndAssetCtxs;
         self.send_info_request("spot_meta_and_asset_ctxs", &req)
             .await
@@ -2097,7 +2104,7 @@ impl Client {
         user: Address,
         start_time: u64,
         end_time: Option<u64>,
-    ) -> Result<Vec<serde_json::Value>> {
+    ) -> Result<Vec<LedgerEntry>> {
         let req = InfoRequest::UserNonFundingLedgerUpdates {
             user,
             start_time,
@@ -2187,14 +2194,14 @@ impl Client {
         self.send_info_request("user_star_state", &req).await
     }
 
-    /// Returns all DEXs' meta + asset contexts.
-    pub async fn all_perp_metas(&self) -> Result<serde_json::Value> {
+    /// Returns the metadata of every perp dex, the default dex first.
+    pub async fn all_perp_metas(&self) -> Result<Vec<PerpMeta>> {
         let req = InfoRequest::AllPerpMetas;
         self.send_info_request("all_perp_metas", &req).await
     }
 
-    /// Returns category and description for a coin.
-    pub async fn perp_annotation(&self, coin: String) -> Result<serde_json::Value> {
+    /// Returns category and description for a coin, or `None` if it has none.
+    pub async fn perp_annotation(&self, coin: String) -> Result<Option<PerpAnnotation>> {
         let req = InfoRequest::PerpAnnotation { coin };
         self.send_info_request("perp_annotation", &req).await
     }
@@ -2206,14 +2213,14 @@ impl Client {
     }
 
     /// Returns concise coin annotations.
-    pub async fn perp_concise_annotations(&self) -> Result<serde_json::Value> {
+    pub async fn perp_concise_annotations(&self) -> Result<Vec<(String, PerpConciseAnnotation)>> {
         let req = InfoRequest::PerpConciseAnnotations;
         self.send_info_request("perp_concise_annotations", &req)
             .await
     }
 
     /// Returns spot token deploy state for a user.
-    pub async fn spot_deploy_state(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn spot_deploy_state(&self, user: Address) -> Result<SpotDeployState> {
         let req = InfoRequest::SpotDeployState { user };
         self.send_info_request("spot_deploy_state", &req).await
     }
@@ -2238,14 +2245,15 @@ impl Client {
         self.send_info_request("settled_outcome", &req).await
     }
 
-    /// Returns user portfolio performance.
-    pub async fn portfolio(&self, user: Address) -> Result<serde_json::Value> {
+    /// Returns user portfolio performance by period: `"day"`, `"week"`, `"month"`,
+    /// `"allTime"`, and the same four prefixed with `perp` for the perp side alone.
+    pub async fn portfolio(&self, user: Address) -> Result<Vec<(String, VaultPortfolio)>> {
         let req = InfoRequest::Portfolio { user };
         self.send_info_request("portfolio", &req).await
     }
 
     /// Returns referral state and rewards.
-    pub async fn referral(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn referral(&self, user: Address) -> Result<Referral> {
         let req = InfoRequest::Referral { user };
         self.send_info_request("referral", &req).await
     }
@@ -2269,32 +2277,34 @@ impl Client {
     }
 
     /// Returns delegation history for a user.
-    pub async fn delegator_history(&self, user: Address) -> Result<Vec<serde_json::Value>> {
+    pub async fn delegator_history(&self, user: Address) -> Result<Vec<DelegatorEvent>> {
         let req = InfoRequest::DelegatorHistory { user };
         self.send_info_request("delegator_history", &req).await
     }
 
     /// Returns delegation rewards for a user.
-    pub async fn delegator_rewards(&self, user: Address) -> Result<Vec<serde_json::Value>> {
+    pub async fn delegator_rewards(&self, user: Address) -> Result<Vec<DelegatorReward>> {
         let req = InfoRequest::DelegatorRewards { user };
         self.send_info_request("delegator_rewards", &req).await
     }
 
     /// Returns borrow/lend user state.
-    pub async fn borrow_lend_user_state(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn borrow_lend_user_state(&self, user: Address) -> Result<BorrowLendUserState> {
         let req = InfoRequest::BorrowLendUserState { user };
         self.send_info_request("borrow_lend_user_state", &req).await
     }
 
     /// Returns borrow/lend reserve state for a specific token.
-    pub async fn borrow_lend_reserve_state(&self, token: u32) -> Result<serde_json::Value> {
+    pub async fn borrow_lend_reserve_state(&self, token: u32) -> Result<BorrowLendReserveState> {
         let req = InfoRequest::BorrowLendReserveState { token };
         self.send_info_request("borrow_lend_reserve_state", &req)
             .await
     }
 
     /// Returns all borrow/lend reserve states.
-    pub async fn all_borrow_lend_reserve_states(&self) -> Result<serde_json::Value> {
+    pub async fn all_borrow_lend_reserve_states(
+        &self,
+    ) -> Result<Vec<(u32, BorrowLendReserveState)>> {
         let req = InfoRequest::AllBorrowLendReserveStates;
         self.send_info_request("all_borrow_lend_reserve_states", &req)
             .await
@@ -2306,7 +2316,7 @@ impl Client {
     /// keywords that outcome deployments are built from.
     ///
     /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/hip-4-deployer-actions#read-api>
-    pub async fn outcome_templates(&self) -> Result<serde_json::Value> {
+    pub async fn outcome_templates(&self) -> Result<Vec<OutcomeTemplate>> {
         let req = InfoRequest::OutcomeTemplates;
         self.send_info_request("outcome_templates", &req).await
     }
@@ -2333,7 +2343,7 @@ impl Client {
     }
 
     /// Returns simple open orders for a user.
-    pub async fn simple_open_orders(&self, user: Address) -> Result<Vec<serde_json::Value>> {
+    pub async fn simple_open_orders(&self, user: Address) -> Result<Vec<SimpleOpenOrder>> {
         let req = InfoRequest::OpenOrders { user };
         self.send_info_request("simple_open_orders", &req).await
     }
@@ -2362,7 +2372,7 @@ impl Client {
     }
 
     /// Returns the vaults the user leads.
-    pub async fn leading_vaults(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn leading_vaults(&self, user: Address) -> Result<Vec<LeadingVault>> {
         self.send_info_request("leading_vaults", &InfoRequest::LeadingVaults { user })
             .await
     }
@@ -2370,14 +2380,6 @@ impl Client {
     /// Returns whether the user has accepted terms and may trade.
     pub async fn legal_check(&self, user: Address) -> Result<LegalCheck> {
         self.send_info_request("legal_check", &InfoRequest::LegalCheck { user })
-            .await
-    }
-
-    /// Returns the accounts currently eligible for liquidation.
-    /// The endpoint currently returns HTTP 422 on mainnet and testnet.
-    #[deprecated(note = "The endpoint currently returns HTTP 422 on mainnet and testnet")]
-    pub async fn liquidatable(&self) -> Result<serde_json::Value> {
-        self.send_info_request("liquidatable", &InfoRequest::Liquidatable)
             .await
     }
 
@@ -2413,13 +2415,16 @@ impl Client {
     /// Returns the user's subaccounts in the newer response shape.
     ///
     /// [`subaccounts`](Self::subaccounts) returns the documented shape.
-    pub async fn subaccounts2(&self, user: Address) -> Result<serde_json::Value> {
-        self.send_info_request("subaccounts2", &InfoRequest::SubAccounts2 { user })
-            .await
+    pub async fn subaccounts2(&self, user: Address) -> Result<Vec<SubAccountAllDexs>> {
+        // The exchange answers `null`, not `[]`, for a user with no subaccounts.
+        let subaccounts: Option<Vec<SubAccountAllDexs>> = self
+            .send_info_request("subaccounts2", &InfoRequest::SubAccounts2 { user })
+            .await?;
+        Ok(subaccounts.unwrap_or_default())
     }
 
     /// Returns the user's TWAP order history.
-    pub async fn twap_history(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn twap_history(&self, user: Address) -> Result<Vec<TwapHistory>> {
         self.send_info_request("twap_history", &InfoRequest::TwapHistory { user })
             .await
     }
@@ -2436,7 +2441,7 @@ impl Client {
         user: Address,
         start_time: u64,
         end_time: Option<u64>,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<Vec<BorrowLendInterest>> {
         let req = InfoRequest::UserBorrowLendInterest {
             user,
             start_time,
@@ -2465,19 +2470,19 @@ impl Client {
     }
 
     /// Returns pending validator votes on L1 actions.
-    pub async fn validator_l1_votes(&self) -> Result<serde_json::Value> {
+    pub async fn validator_l1_votes(&self) -> Result<Vec<ValidatorL1Vote>> {
         self.send_info_request("validator_l1_votes", &InfoRequest::ValidatorL1Votes)
             .await
     }
 
     /// Returns every validator's stake, commission and uptime.
-    pub async fn validator_summaries(&self) -> Result<serde_json::Value> {
+    pub async fn validator_summaries(&self) -> Result<Vec<ValidatorSummary>> {
         self.send_info_request("validator_summaries", &InfoRequest::ValidatorSummaries)
             .await
     }
 
     /// Returns every vault's headline stats.
-    pub async fn vault_summaries(&self) -> Result<serde_json::Value> {
+    pub async fn vault_summaries(&self) -> Result<Vec<VaultSummary>> {
         self.send_info_request("vault_summaries", &InfoRequest::VaultSummaries)
             .await
     }
@@ -2487,7 +2492,7 @@ impl Client {
     /// The matching websocket subscription was removed; subscribe to
     /// [`Subscription::WebData3`](crate::hypercore::types::Subscription::WebData3) for a live
     /// feed.
-    pub async fn web_data2(&self, user: Address, dex: Option<String>) -> Result<serde_json::Value> {
+    pub async fn web_data2(&self, user: Address, dex: Option<String>) -> Result<WebData2> {
         self.send_info_request("web_data2", &InfoRequest::WebData2 { user, dex })
             .await
     }

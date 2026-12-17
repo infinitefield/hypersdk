@@ -11,7 +11,6 @@ use clap::{Args, Subcommand};
 use hypersdk::Decimal;
 use hypersdk::hypercore::api::{Action, BorrowLendAction, BorrowLendOperation};
 use hypersdk::hypercore::{Chain, HttpClient};
-use serde::Deserialize;
 
 use crate::action::ActionArgs;
 use crate::utils::resolve_token;
@@ -107,16 +106,13 @@ impl EarnStatusCmd {
         let token = resolve_token(&tokens, &self.token)?;
         let name = &token.name;
 
-        let reserve: ReserveState =
-            serde_json::from_value(client.borrow_lend_reserve_state(token.index).await?)?;
-        let user: UserState =
-            serde_json::from_value(client.borrow_lend_user_state(self.user).await?)?;
+        let reserve = client.borrow_lend_reserve_state(token.index).await?;
+        let user = client.borrow_lend_user_state(self.user).await?;
 
-        let pct = |d: &str| format_pct(d);
         println!("Reserve: {} (token {})", name, token.index);
-        println!("Supply APY: {}%", pct(&reserve.supply_yearly_rate));
-        println!("Borrow APY: {}%", pct(&reserve.borrow_yearly_rate));
-        println!("Utilization: {}%", pct(&reserve.utilization));
+        println!("Supply APY: {}%", format_pct(reserve.supply_yearly_rate));
+        println!("Borrow APY: {}%", format_pct(reserve.borrow_yearly_rate));
+        println!("Utilization: {}%", format_pct(reserve.utilization));
         println!("Total Supplied: {} {}", reserve.total_supplied, name);
         println!("Total Borrowed: {} {}", reserve.total_borrowed, name);
         println!("Oracle Price: ${}", reserve.oracle_px);
@@ -126,77 +122,33 @@ impl EarnStatusCmd {
             .iter()
             .find(|(index, _)| *index == token.index)
             .map(|(_, state)| state);
-        let supplied = state.and_then(|s| s.supply.as_ref());
-        let borrowed = state.and_then(|s| s.borrow.as_ref());
+        let supplied = state.map_or(Decimal::ZERO, |s| s.supply.value);
+        let borrowed = state.map_or(Decimal::ZERO, |s| s.borrow.value);
 
         println!();
         println!("Your Position:");
-        println!(
-            "  Supplied: {} {}",
-            supplied.map(|s| s.value.as_str()).unwrap_or("0"),
-            name
-        );
-        println!(
-            "  Borrowed: {} {}",
-            borrowed.map(|b| b.value.as_str()).unwrap_or("0"),
-            name
-        );
+        println!("  Supplied: {} {}", supplied, name);
+        println!("  Borrowed: {} {}", borrowed, name);
         println!("  Health: {}", user.health);
         Ok(())
     }
 }
 
-/// Reserve-level rate and liquidity state.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReserveState {
-    borrow_yearly_rate: String,
-    supply_yearly_rate: String,
-    total_supplied: String,
-    total_borrowed: String,
-    utilization: String,
-    oracle_px: String,
-}
-
-/// A user's aggregate borrow/lend state.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UserState {
-    token_to_state: Vec<(u32, TokenState)>,
-    health: String,
-}
-
-#[derive(Deserialize)]
-struct TokenState {
-    #[serde(default)]
-    supply: Option<Side>,
-    #[serde(default)]
-    borrow: Option<Side>,
-}
-
-#[derive(Deserialize)]
-struct Side {
-    value: String,
-}
-
-/// Render a fractional decimal string as a percentage with two places.
-fn format_pct(value: &str) -> String {
-    value
-        .parse::<Decimal>()
-        .map(|d| (d * Decimal::ONE_HUNDRED).round_dp(2))
-        .map(|d| d.to_string())
-        .unwrap_or_else(|_| value.to_string())
+/// Render a fraction as a percentage with two places.
+fn format_pct(value: Decimal) -> String {
+    (value * Decimal::ONE_HUNDRED).round_dp(2).to_string()
 }
 
 #[cfg(test)]
 mod pct_tests {
+    use rust_decimal::dec;
+
     use super::format_pct;
 
     #[test]
     fn renders_fraction_as_percent() {
-        assert_eq!(format_pct("0.0290714004"), "2.91");
-        assert_eq!(format_pct("0.6460311198"), "64.60");
-        assert_eq!(format_pct("garbage"), "garbage");
+        assert_eq!(format_pct(dec!(0.0290714004)), "2.91");
+        assert_eq!(format_pct(dec!(0.6460311198)), "64.60");
     }
 }
 

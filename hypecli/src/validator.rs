@@ -26,10 +26,10 @@ use hypersdk::{
             TokenDelegateAction, ValidatorL1Stream, ValidatorNodeIp, ValidatorProfile,
             ValidatorProfileChange, ValidatorRegistration,
         },
+        types::ValidatorSummary,
     },
     hyperevm::{from_wei, to_wei},
 };
-use serde::Deserialize;
 
 use crate::action::ActionArgs;
 
@@ -91,35 +91,11 @@ impl ValidatorCmd {
     }
 }
 
-/// Summary entry returned by `/info` `validatorSummaries`.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ValidatorSummary {
-    validator: Address,
-    signer: Address,
-    name: String,
-    description: String,
-    n_recent_blocks: u64,
-    stake: u64,
-    is_jailed: bool,
-    unjailable_after: Option<u64>,
-    is_active: bool,
-    commission: Decimal,
-    #[serde(default)]
-    stats: Vec<(String, ValidatorPeriodStats)>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ValidatorPeriodStats {
-    uptime_fraction: Decimal,
-    predicted_apr: Decimal,
-    n_samples: u64,
-}
-
 async fn fetch_validator_summaries(client: &HttpClient) -> anyhow::Result<Vec<ValidatorSummary>> {
-    let raw = client.validator_summaries().await?;
-    serde_json::from_value(raw).context("failed to parse validatorSummaries response")
+    client
+        .validator_summaries()
+        .await
+        .context("failed to fetch validatorSummaries")
 }
 
 /// List all validators on a chain.
