@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- `hypercore::spot_tokens`, `spot_markets`, `perp_dexes`, `perp_markets`, `outcome_meta` and `outcomes` check the HTTP status before decoding, so a rate-limited call returns an `ApiError` with the status instead of a JSON decode error (#105).
 - `HttpClient::user_star_state` returns an empty state instead of failing with `invalid type: null, expected struct UserStarState` for a user no HIP-3\* venue has approved.
 - `HttpClient::vault_details` no longer fails with ``unknown variant `parent`, expected `normal` `` for HLP and its child vaults: `VaultRelationshipType` now has `Parent` and `Child`.
 - `HttpClient::withdraw` (`Action::Withdraw3`) now signs the EIP-712 type `HyperliquidTransaction:Withdraw` used by the exchange and the Python SDK, instead of `HyperliquidTransaction:Withdraw3`.

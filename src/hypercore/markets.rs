@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::{
     Dex, InfoRequest, MarginMode, OutcomeMarket, OutcomeMeta, PerpMarket, PriceTick, SpotMarket,
-    SpotToken, USDC_CONTRACT_IN_EVM, outcome_markets,
+    SpotToken, USDC_CONTRACT_IN_EVM, http::decode_json, outcome_markets,
 };
 use crate::Address;
 
@@ -33,7 +33,7 @@ async fn raw_spot_markets(
     let resp = post_info(&client, core_url, &InfoRequest::SpotMeta)?
         .send()
         .await?;
-    Ok(resp.json().await?)
+    decode_json(resp, "[spotMeta] ").await
 }
 
 /// Fetches all available spot tokens from HyperCore.
@@ -171,7 +171,7 @@ pub async fn perp_dexes(
         .await
         .context("info")?;
 
-    let dexes: Vec<Option<PerpDex>> = resp.json().await?;
+    let dexes: Vec<Option<PerpDex>> = decode_json(resp, "[perpDexs] ").await?;
     let dex_list = dexes
         .into_iter()
         .enumerate()
@@ -220,7 +220,7 @@ pub async fn perp_markets(
         .send()
         .await
         .context("meta")?;
-    let data: PerpTokens = resp.json().await?;
+    let data: PerpTokens = decode_json(resp, "[meta] ").await?;
     let collateral = collateral_token(&spot.tokens, data.collateral_token)?;
     let dex_index = dex.as_ref().map(|dex| dex.index).unwrap_or_default();
 
@@ -273,7 +273,7 @@ pub async fn outcome_meta(
         .await
         .context("info")?;
 
-    Ok(resp.json().await?)
+    decode_json(resp, "[outcomeMeta] ").await
 }
 
 /// Fetch all outcome markets, returning one [`OutcomeMarket`] per side.
@@ -417,4 +417,168 @@ impl From<Token> for SpotToken {
 struct EvmContract {
     address: Address,
     evm_extra_wei_decimals: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+    };
+    use url::Url;
+
+    use super::*;
+    use crate::hypercore::ApiError;
+
+    async fn read_body(socket: &mut TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "client closed before sending the request");
+            request.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&request);
+            let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                continue;
+            };
+            let length: usize = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_, value)| value.trim().parse().unwrap())
+                .unwrap();
+            if body.len() >= length {
+                return body[..length].to_owned();
+            }
+        }
+    }
+
+    async fn serve<F>(handler: F) -> Url
+    where
+        F: Fn(&str) -> (&'static str, &'static str, &'static str) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let body = read_body(&mut socket).await;
+                    let (status, content_type, reply_body) = handler(&body);
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply_body}",
+                        reply_body.len()
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    let mut drain = Vec::new();
+                    let _ = socket.read_to_end(&mut drain).await;
+                });
+            }
+        });
+        format!("http://{addr}").parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn metadata_reads_report_a_rate_limit_as_its_status() {
+        let limited = [
+            ("429 Too Many Requests", "application/json", "null"),
+            (
+                "429 Too Many Requests",
+                "text/html",
+                "<html><body>429 Too Many Requests</body></html>",
+            ),
+        ];
+        for (status, content_type, body) in limited {
+            let url = serve(move |_| (status, content_type, body)).await;
+            let client = reqwest::Client::new();
+
+            let errors = [
+                (
+                    "spotMeta",
+                    spot_tokens(url.clone(), client.clone()).await.unwrap_err(),
+                ),
+                (
+                    "spotMeta",
+                    spot_markets(url.clone(), client.clone()).await.unwrap_err(),
+                ),
+                (
+                    "perpDexs",
+                    perp_dexes(url.clone(), client.clone()).await.unwrap_err(),
+                ),
+                (
+                    "spotMeta",
+                    perp_markets(url.clone(), client.clone(), None)
+                        .await
+                        .unwrap_err(),
+                ),
+                (
+                    "outcomeMeta",
+                    outcome_meta(url.clone(), client.clone()).await.unwrap_err(),
+                ),
+                (
+                    "outcomeMeta",
+                    outcomes(url.clone(), client.clone()).await.unwrap_err(),
+                ),
+            ];
+            for (label, err) in errors {
+                let text = format!("{err:#}");
+                assert!(
+                    text.contains(&format!("[{label}] HTTP 429")) && text.contains(body),
+                    "{label}: {text}"
+                );
+                assert!(err.downcast_ref::<ApiError>().is_some(), "{label}: {text}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn perp_markets_reports_a_rate_limit_on_meta_as_its_status() {
+        let limited = [
+            ("429 Too Many Requests", "application/json", "null"),
+            (
+                "429 Too Many Requests",
+                "text/html",
+                "<html><body>429 Too Many Requests</body></html>",
+            ),
+        ];
+        for (status, content_type, body) in limited {
+            let url = serve(move |req| {
+                if req.contains("\"spotMeta\"") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"universe":[],"tokens":[]}"#,
+                    )
+                } else {
+                    (status, content_type, body)
+                }
+            })
+            .await;
+
+            let err = perp_markets(url, reqwest::Client::new(), None)
+                .await
+                .unwrap_err();
+            let text = format!("{err:#}");
+            assert!(
+                text.contains("[meta] HTTP 429") && text.contains(body),
+                "{text}"
+            );
+            assert!(err.downcast_ref::<ApiError>().is_some(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_reads_name_the_request_when_the_body_does_not_decode() {
+        let url = serve(|_| ("200 OK", "application/json", "null")).await;
+        let err = perp_dexes(url, reqwest::Client::new()).await.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("[perpDexs] body=null"),
+            "{err:#}"
+        );
+    }
 }

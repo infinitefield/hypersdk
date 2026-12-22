@@ -3324,15 +3324,14 @@ impl Client {
     }
 }
 
-/// Sends `request` and parses the JSON reply.
+/// Decodes a JSON reply from `res`.
 ///
 /// A non-success status becomes an [`ApiError`] carrying the body. Both error messages start
 /// with `prefix`, which callers use to name the endpoint.
-async fn post_json<R>(request: reqwest::RequestBuilder, prefix: &str) -> Result<R>
+pub(crate) async fn decode_json<R>(res: reqwest::Response, prefix: &str) -> Result<R>
 where
     R: for<'de> Deserialize<'de>,
 {
-    let res = request.send().await?;
     let status = res.status();
     let bytes = res.bytes().await?;
     let text = String::from_utf8_lossy(&bytes);
@@ -3342,6 +3341,15 @@ where
     }
 
     serde_json::from_str(&text).with_context(|| format!("{prefix}body={text}"))
+}
+
+/// Sends `request` and parses the JSON reply.
+async fn post_json<R>(request: reqwest::RequestBuilder, prefix: &str) -> Result<R>
+where
+    R: for<'de> Deserialize<'de>,
+{
+    let res = request.send().await?;
+    decode_json(res, prefix).await
 }
 
 /// Turns the reply to an order, cancel or modify into its per-order statuses.
