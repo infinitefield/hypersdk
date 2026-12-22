@@ -54,16 +54,20 @@ async fn execute_transfer(
         .map(|a| a.to_string())
         .unwrap_or_else(|| "max".to_string());
 
-    println!("{} {} {} ...", verb, amount, token.name);
+    cmd.signer
+        .log(format_args!("{} {} {} ...", verb, amount, token.name));
     let action = BorrowLendAction {
         operation,
         token: token.index,
         amount: cmd.amount,
     };
-    cmd.signer
+    if cmd
+        .signer
         .execute_default(client, |_, _| Action::BorrowLend(action))
-        .await?;
-    println!("{} successfully.", past);
+        .await?
+    {
+        println!("{} successfully.", past);
+    }
     Ok(())
 }
 

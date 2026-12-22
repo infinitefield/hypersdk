@@ -181,16 +181,20 @@ async fn execute_halt(cmd: DexHaltCmd, is_halted: bool) -> anyhow::Result<()> {
         ("Resuming", "Resumed")
     };
     let client = HttpClient::new(cmd.signer.chain);
-    println!("{} trading on {}", verb, cmd.coin);
     cmd.signer
+        .log(format_args!("{} trading on {}", verb, cmd.coin));
+    if cmd
+        .signer
         .execute_default(client, |_, _| {
             Action::PerpDeploy(PerpDeployAction::HaltTrading(HaltTrading {
                 coin: cmd.coin,
                 is_halted,
             }))
         })
-        .await?;
-    println!("{} successfully.", past);
+        .await?
+    {
+        println!("{} successfully.", past);
+    }
     Ok(())
 }
 
@@ -227,11 +231,12 @@ impl DexSubDeployerCmd {
         } else {
             ("Granting", "Granted")
         };
-        println!(
+        self.signer.log(format_args!(
             "{} {} on {} for {}",
             verb, self.permission, self.dex, self.user
-        );
-        self.signer
+        ));
+        if self
+            .signer
             .execute_default(client, |_, _| {
                 Action::PerpDeploy(PerpDeployAction::SetSubDeployers(SetSubDeployers {
                     dex: self.dex,
@@ -242,8 +247,10 @@ impl DexSubDeployerCmd {
                     }],
                 }))
             })
-            .await?;
-        println!("{} successfully.", past);
+            .await?
+        {
+            println!("{} successfully.", past);
+        }
         Ok(())
     }
 }
@@ -293,19 +300,19 @@ impl DexReduceOnlyCmd {
     pub async fn run(self) -> anyhow::Result<()> {
         let client = HttpClient::new(self.star.signer.chain);
         if self.off {
-            println!(
+            self.star.signer.log(format_args!(
                 "Restoring full trading for {} on {}",
                 self.star.user, self.star.dex
-            );
+            ));
         } else {
-            println!(
+            self.star.signer.log(format_args!(
                 "Setting {} to reduce-only on {}",
                 self.star.user, self.star.dex
-            );
+            ));
         }
         let reduce_only = !self.off;
         let DexStarUserCmd { signer, dex, user } = self.star;
-        signer
+        if signer
             .execute_default(client, |_, _| {
                 star(
                     dex,
@@ -313,8 +320,10 @@ impl DexReduceOnlyCmd {
                     Hip3StarProxyOperation::SetReduceOnly(reduce_only),
                 )
             })
-            .await?;
-        println!("Updated successfully.");
+            .await?
+        {
+            println!("Updated successfully.");
+        }
         Ok(())
     }
 }
@@ -326,8 +335,10 @@ async fn execute_approval(cmd: DexStarUserCmd, approved: bool) -> anyhow::Result
         ("Disallowing", "Disallowed")
     };
     let client = HttpClient::new(cmd.signer.chain);
-    println!("{} {} on {}", verb, cmd.user, cmd.dex);
     cmd.signer
+        .log(format_args!("{} {} on {}", verb, cmd.user, cmd.dex));
+    if cmd
+        .signer
         .execute_default(client, |_, _| {
             star(
                 cmd.dex,
@@ -335,18 +346,21 @@ async fn execute_approval(cmd: DexStarUserCmd, approved: bool) -> anyhow::Result
                 Hip3StarProxyOperation::ModifyApproval(approved),
             )
         })
-        .await?;
-    println!("{} successfully.", past);
+        .await?
+    {
+        println!("{} successfully.", past);
+    }
     Ok(())
 }
 
 async fn execute_cancel_all(cmd: DexStarUserCmd) -> anyhow::Result<()> {
     let client = HttpClient::new(cmd.signer.chain);
-    println!(
+    cmd.signer.log(format_args!(
         "Cancelling all orders and TWAPs of {} on {}",
         cmd.user, cmd.dex
-    );
-    cmd.signer
+    ));
+    if cmd
+        .signer
         .execute_default(client, |_, _| {
             star(
                 cmd.dex,
@@ -354,8 +368,10 @@ async fn execute_cancel_all(cmd: DexStarUserCmd) -> anyhow::Result<()> {
                 Hip3StarProxyOperation::CancelAll(Hip3StarCancelAll::default()),
             )
         })
-        .await?;
-    println!("Cancelled successfully.");
+        .await?
+    {
+        println!("Cancelled successfully.");
+    }
     Ok(())
 }
 

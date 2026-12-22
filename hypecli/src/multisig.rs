@@ -11,7 +11,7 @@ use futures::{SinkExt, StreamExt};
 use hypersdk::{
     Address, Decimal,
     hypercore::{
-        AssetTarget, HttpClient, NonceHandler,
+        AssetTarget, HttpClient,
         api::{self, Action, ConvertToMultiSigUser, SignersConfig},
     },
 };
@@ -22,12 +22,13 @@ use tokio_util::codec::{FramedRead, FramedWrite};
 
 use crate::{
     SignerArgs,
+    presign::{PresignArgs, format_nonce_utc},
     utils::{self, find_signers},
 };
 
 pub(crate) mod session;
 
-use session::{connecting_spinner, execute_multisig_action, proto, validate_proposal};
+use session::{connecting_spinner, proto, sign_multisig_action, validate_proposal};
 
 /// Multi-sig commands regardless of your location.
 ///
@@ -83,6 +84,8 @@ pub struct MultiSigSendAsset {
     /// Sign and submit using only local signers, without starting P2P gossip.
     #[arg(long)]
     pub local: bool,
+    #[command(flatten)]
+    pub presign: PresignArgs,
 }
 
 impl MultiSigSendAsset {
@@ -130,6 +133,8 @@ pub struct ToNormalUserCmd {
     /// Sign and submit using only local signers, without starting P2P gossip.
     #[arg(long)]
     pub local: bool,
+    #[command(flatten)]
+    pub presign: PresignArgs,
 }
 
 impl ToNormalUserCmd {
@@ -147,6 +152,7 @@ impl ToNormalUserCmd {
             &self.common,
             self.multi_sig_addr,
             self.local,
+            &self.presign,
             signers,
             Some(announce),
         )
@@ -176,6 +182,9 @@ pub struct UpdateMultiSigCmd {
     /// Sign and submit using only local signers, without starting P2P gossip.
     #[arg(long)]
     local: bool,
+
+    #[command(flatten)]
+    presign: PresignArgs,
 }
 
 impl UpdateMultiSigCmd {
@@ -184,7 +193,15 @@ impl UpdateMultiSigCmd {
             authorized_users: self.authorized_user,
             threshold: self.threshold,
         };
-        convert_multisig(&self.common, self.multi_sig_addr, self.local, signers, None).await
+        convert_multisig(
+            &self.common,
+            self.multi_sig_addr,
+            self.local,
+            &self.presign,
+            signers,
+            None,
+        )
+        .await
     }
 }
 
@@ -195,6 +212,7 @@ impl From<MultiSigSendAsset> for crate::send::SendCmd {
                 signer: cmd.common,
                 multi_sig_addr: Some(cmd.multi_sig_addr),
                 local: cmd.local,
+                presign: cmd.presign,
             },
             token: cmd.token,
             amount: cmd.amount,
@@ -211,6 +229,7 @@ async fn convert_multisig(
     common: &SignerArgs,
     multi_sig_addr: Address,
     local: bool,
+    presign: &PresignArgs,
     signers_config: SignersConfig,
     announce: Option<String>,
 ) -> anyhow::Result<()> {
@@ -222,13 +241,21 @@ async fn convert_multisig(
     let signers = find_signers(common, &multisig_config.authorized_users).await?;
 
     for s in &signers {
-        println!("Using signer {}", s.address());
+        if presign.is_enabled() {
+            eprintln!("Using signer {}", s.address());
+        } else {
+            println!("Using signer {}", s.address());
+        }
     }
     if let Some(announce) = announce {
-        println!("{announce}");
+        if presign.is_enabled() {
+            eprintln!("{announce}");
+        } else {
+            println!("{announce}");
+        }
     }
 
-    let nonce = NonceHandler::default().next();
+    let nonce = presign.nonce_or_now();
 
     let action = Action::from(ConvertToMultiSigUser {
         signature_chain_id: hl.chain().arbitrum_id().to_owned(),
@@ -237,9 +264,9 @@ async fn convert_multisig(
         nonce,
     });
 
-    let response = execute_multisig_action(
+    let req = sign_multisig_action(
         multi_sig_addr,
-        hl,
+        hl.chain(),
         signers,
         action,
         nonce,
@@ -248,7 +275,16 @@ async fn convert_multisig(
         &common.trezor,
     )
     .await?;
-    api::Response::Ok(response).into_default()?;
+
+    if presign.is_enabled() {
+        presign.emit(&req, hl.chain())?;
+        return Ok(());
+    }
+
+    match hl.send(req).await? {
+        api::Response::Ok(response) => api::Response::Ok(response).into_default()?,
+        api::Response::Err(err) => anyhow::bail!("{err}"),
+    }
     println!("Success");
     Ok(())
 }
@@ -288,6 +324,7 @@ async fn sign(cmd: MultiSigSign) -> anyhow::Result<()> {
                 cmd.multi_sig_addr,
                 &multisig_config.authorized_users,
             )?;
+            println!("Nonce: {} ({})", nonce, format_nonce_utc(nonce));
             println!("{:#?}", action);
             print!("Accept (y/n)? ");
             let _ = stdout().flush();
@@ -352,7 +389,16 @@ mod tests {
     #[test]
     fn top_level_and_legacy_normal_user_commands_accept_the_same_options() {
         let address = "0x1111111111111111111111111111111111111111";
-        let options = ["--multi-sig-addr", address, "--chain", "testnet", "--local"];
+        let options = [
+            "--multi-sig-addr",
+            address,
+            "--chain",
+            "testnet",
+            "--local",
+            "--presign",
+            "2026-12-01 20:30:30",
+            "--curl",
+        ];
 
         let mut top_level = vec!["hypecli", "to-normal-user"];
         top_level.extend(options);
@@ -373,5 +419,31 @@ mod tests {
         assert_eq!(top_level.multi_sig_addr, legacy.multi_sig_addr);
         assert_eq!(top_level.chain, legacy.chain);
         assert_eq!(top_level.local, legacy.local);
+        assert_eq!(top_level.presign.presign, Some(1_796_157_030_000));
+        assert_eq!(legacy.presign.presign, Some(1_796_157_030_000));
+        assert!(top_level.presign.curl);
+        assert!(legacy.presign.curl);
+
+        let Command::Multisig(MultiSigCmd::Update(update)) = Cli::try_parse_from([
+            "hypecli",
+            "multisig",
+            "update",
+            "--multi-sig-addr",
+            address,
+            "--authorized-user",
+            address,
+            "--threshold",
+            "1",
+            "--presign",
+            "2026-12-01 20:30:30",
+            "--curl",
+        ])
+        .unwrap()
+        .command
+        .unwrap() else {
+            panic!("expected multisig update command");
+        };
+        assert_eq!(update.presign.presign, Some(1_796_157_030_000));
+        assert!(update.presign.curl);
     }
 }

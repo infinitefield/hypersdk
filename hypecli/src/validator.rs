@@ -120,7 +120,7 @@ impl ValidatorListCmd {
         if self.active_only {
             summaries.retain(|v| v.is_active);
         }
-        summaries.sort_by(|a, b| b.stake.cmp(&a.stake));
+        summaries.sort_by_key(|a| std::cmp::Reverse(a.stake));
 
         let mut writer = tabwriter::TabWriter::new(stdout());
         let _ = writeln!(
@@ -327,16 +327,19 @@ impl RotateSignerCmd {
         let new_signer = self.new_signer;
         let chain = self.signer.chain;
 
-        self.signer
+        if self
+            .signer
             .try_execute_default(client, |account, _| {
                 let unjailed = resolve_unjailed(explicit, summaries.as_deref(), account, chain)?;
-                println!(
+                self.signer.log(format_args!(
                     "Rotating consensus signer for validator {account} to {new_signer} (unjailed={unjailed})"
-                );
+                ));
                 Ok(build_rotate_signer(new_signer, unjailed))
             })
-            .await?;
-        println!("Rotated consensus signer successfully.");
+            .await?
+        {
+            println!("Rotated consensus signer successfully.");
+        }
         Ok(())
     }
 }
@@ -425,11 +428,14 @@ impl ChangeProfileCmd {
             None
         };
 
-        self.signer
+        if self
+            .signer
             .try_execute_default(client, |account, _| {
                 let unjailed =
                     resolve_unjailed(explicit, summaries.as_deref(), account, self.signer.chain)?;
-                println!("Updating validator profile for {account} (unjailed={unjailed})");
+                self.signer.log(format_args!(
+                    "Updating validator profile for {account} (unjailed={unjailed})"
+                ));
                 Ok(Action::CValidatorAction(CValidatorAction::ChangeProfile(
                     ValidatorProfileChange {
                         node_ip: self.ip.map(|ip| ValidatorNodeIp { ip: ip.to_string() }),
@@ -442,8 +448,10 @@ impl ChangeProfileCmd {
                     },
                 )))
             })
-            .await?;
-        println!("Updated validator profile successfully.");
+            .await?
+        {
+            println!("Updated validator profile successfully.");
+        }
         Ok(())
     }
 }
@@ -501,12 +509,13 @@ impl RegisterValidatorCmd {
         let initial_wei = to_staking_wei(self.initial_stake)?;
         let client = HttpClient::new(self.signer.chain);
 
-        self.signer
+        if self
+            .signer
             .execute_default(client, |account, _| {
-                println!(
+                self.signer.log(format_args!(
                     "Registering validator {account} with signer {} and initial stake {} HYPE",
                     self.consensus_signer, self.initial_stake
-                );
+                ));
                 Action::CValidatorAction(CValidatorAction::Register(ValidatorRegistration {
                     profile: ValidatorProfile {
                         node_ip: ValidatorNodeIp {
@@ -522,8 +531,10 @@ impl RegisterValidatorCmd {
                     initial_wei,
                 }))
             })
-            .await?;
-        println!("Registered validator successfully.");
+            .await?
+        {
+            println!("Registered validator successfully.");
+        }
         Ok(())
     }
 }
@@ -539,13 +550,17 @@ pub struct UnregisterValidatorCmd {
 impl UnregisterValidatorCmd {
     pub async fn run(self) -> anyhow::Result<()> {
         let client = HttpClient::new(self.signer.chain);
-        self.signer
+        if self
+            .signer
             .execute_default(client, |account, _| {
-                println!("Unregistering validator {account}");
+                self.signer
+                    .log(format_args!("Unregistering validator {account}"));
                 Action::CValidatorAction(CValidatorAction::Unregister(()))
             })
-            .await?;
-        println!("Unregistered validator successfully.");
+            .await?
+        {
+            println!("Unregistered validator successfully.");
+        }
         Ok(())
     }
 }
@@ -565,13 +580,18 @@ async fn execute_signer_jail(cmd: SignerJailCmd, jail: bool) -> anyhow::Result<(
         ("Unjailing", "Unjailed", CSignerAction::UnjailSelf(()))
     };
     let client = HttpClient::new(cmd.signer.chain);
-    cmd.signer
+    if cmd
+        .signer
         .execute_default(client, |account, _| {
-            println!("{verb} validator via consensus signer {account}");
+            cmd.signer.log(format_args!(
+                "{verb} validator via consensus signer {account}"
+            ));
             Action::CSignerAction(action)
         })
-        .await?;
-    println!("{past} successfully.");
+        .await?
+    {
+        println!("{past} successfully.");
+    }
     Ok(())
 }
 
@@ -596,12 +616,13 @@ impl StakeDepositCmd {
         let wei = to_staking_wei(self.amount)?;
         let client = HttpClient::new(self.signer.chain);
 
-        self.signer
+        if self
+            .signer
             .execute_default(client, |account, nonce| {
-                println!(
+                self.signer.log(format_args!(
                     "Depositing {} HYPE from spot into staking for {account}",
                     self.amount
-                );
+                ));
                 if self.agent {
                     Action::CDeposit2 { wei }
                 } else {
@@ -613,8 +634,10 @@ impl StakeDepositCmd {
                     })
                 }
             })
-            .await?;
-        println!("Deposited into staking successfully.");
+            .await?
+        {
+            println!("Deposited into staking successfully.");
+        }
         Ok(())
     }
 }
@@ -638,9 +661,12 @@ impl StakeWithdrawCmd {
         let client = HttpClient::new(chain);
         let amount = self.amount;
 
-        self.signer
+        if self
+            .signer
             .execute_default(client, |account, nonce| {
-                println!("Initiating staking withdrawal of {amount} HYPE for {account}");
+                self.signer.log(format_args!(
+                    "Initiating staking withdrawal of {amount} HYPE for {account}"
+                ));
                 Action::CWithdraw(CWithdrawAction {
                     signature_chain_id: chain.arbitrum_id().to_owned(),
                     hyperliquid_chain: chain,
@@ -648,8 +674,10 @@ impl StakeWithdrawCmd {
                     nonce,
                 })
             })
-            .await?;
-        println!("Initiated staking withdrawal successfully.");
+            .await?
+        {
+            println!("Initiated staking withdrawal successfully.");
+        }
         Ok(())
     }
 }
@@ -679,12 +707,13 @@ async fn execute_delegate(cmd: DelegateCmd, is_undelegate: bool) -> anyhow::Resu
     };
     let client = HttpClient::new(cmd.signer.chain);
 
-    cmd.signer
+    if cmd
+        .signer
         .execute_default(client, |account, nonce| {
-            println!(
+            cmd.signer.log(format_args!(
                 "{verb} {} HYPE {prep} validator {} for {account}",
                 cmd.amount, cmd.validator
-            );
+            ));
             Action::TokenDelegate(TokenDelegateAction {
                 signature_chain_id: cmd.signer.chain.arbitrum_id().to_owned(),
                 hyperliquid_chain: cmd.signer.chain,
@@ -694,8 +723,10 @@ async fn execute_delegate(cmd: DelegateCmd, is_undelegate: bool) -> anyhow::Resu
                 nonce,
             })
         })
-        .await?;
-    println!("{past} successfully.");
+        .await?
+    {
+        println!("{past} successfully.");
+    }
     Ok(())
 }
 
@@ -722,15 +753,16 @@ impl ApproveAgentCmd {
         let agent_address = self.agent;
         let agent_name = self.name.filter(|s| !s.is_empty());
 
-        self.signer
+        if self
+            .signer
             .execute_default(client, |account, nonce| {
                 match &agent_name {
-                    Some(name) => {
-                        println!("Approving agent '{name}' ({agent_address}) for account {account}")
-                    }
-                    None => {
-                        println!("Approving unnamed agent ({agent_address}) for account {account}")
-                    }
+                    Some(name) => self.signer.log(format_args!(
+                        "Approving agent '{name}' ({agent_address}) for account {account}"
+                    )),
+                    None => self.signer.log(format_args!(
+                        "Approving unnamed agent ({agent_address}) for account {account}"
+                    )),
                 }
                 Action::ApproveAgent(ApproveAgent {
                     signature_chain_id: chain.arbitrum_id().to_owned(),
@@ -740,8 +772,10 @@ impl ApproveAgentCmd {
                     nonce,
                 })
             })
-            .await?;
-        println!("Approved agent successfully.");
+            .await?
+        {
+            println!("Approved agent successfully.");
+        }
         Ok(())
     }
 }
@@ -768,17 +802,20 @@ impl VoteRateCmd {
         let client = HttpClient::new(self.signer.chain);
         let risk_free_rate = self.rate;
 
-        self.signer
+        if self
+            .signer
             .execute_default(client, |account, _| {
-                println!(
+                self.signer.log(format_args!(
                     "Submitting validatorL1Stream risk-free rate {} ({}) from {account}",
                     risk_free_rate,
                     format_pct(risk_free_rate)
-                );
+                ));
                 Action::ValidatorL1Stream(ValidatorL1Stream { risk_free_rate })
             })
-            .await?;
-        println!("Submitted risk-free rate vote successfully.");
+            .await?
+        {
+            println!("Submitted risk-free rate vote successfully.");
+        }
         Ok(())
     }
 }
@@ -1131,9 +1168,12 @@ impl DelistCmd {
         let delist = self.coin.clone();
         self.signer
             .execute_default(client, |account, _| {
-                println!("Submitting validatorL1Vote to delist {delist} from {account}");
+                self.signer.log(format_args!(
+                    "Submitting validatorL1Vote to delist {delist} from {account}"
+                ));
                 Action::ValidatorL1Vote(ValidatorL1Vote { delist })
             })
-            .await
+            .await?;
+        Ok(())
     }
 }

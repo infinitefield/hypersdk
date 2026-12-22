@@ -281,7 +281,7 @@ pub async fn find_signers(
         let signer = PrivateKeySigner::decrypt_keystore(keypath, password)
             .with_context(|| format!("decrypt keystore {filename}"))?;
         if !filter_by.contains(&signer.address()) {
-            println!(
+            eprintln!(
                 "keystore {filename} ({}) is not an authorized signer",
                 signer.address()
             );

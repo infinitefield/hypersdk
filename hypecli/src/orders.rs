@@ -213,11 +213,11 @@ impl NewOrder<'_> {
 
         let cloid = parse_cloid(self.cloid)?;
 
-        println!(
+        signer.log(format_args!(
             "Placing {} order for {} (index {})",
             self.kind, self.asset, asset_index
-        );
-        println!("CLOID: 0x{}", hex::encode(cloid.as_slice()));
+        ));
+        signer.log(format_args!("CLOID: 0x{}", hex::encode(cloid.as_slice())));
 
         let order = OrderRequest {
             asset: asset_index,
@@ -235,8 +235,10 @@ impl NewOrder<'_> {
             builder: None,
         };
 
-        let response = signer.execute(client, |_, _| Action::Order(batch)).await?;
-        print_statuses(response, false)
+        if let Some(response) = signer.execute(client, |_, _| Action::Order(batch)).await? {
+            print_statuses(response, false)?;
+        }
+        Ok(())
     }
 }
 
@@ -280,7 +282,10 @@ impl CancelOrderCmd {
 
         let action = if let Some(cloid) = &self.cloid {
             let cloid_bytes = parse_cloid_required(cloid)?;
-            println!("Canceling {} order with CLOID {}", self.asset, cloid);
+            self.signer.log(format_args!(
+                "Canceling {} order with CLOID {}",
+                self.asset, cloid
+            ));
             Action::CancelByCloid(BatchCancelCloid {
                 cancels: vec![CancelByCloid {
                     asset: asset_index as u32,
@@ -290,7 +295,10 @@ impl CancelOrderCmd {
             })
         } else {
             let oid = self.oid.expect("validated above");
-            println!("Canceling {} order with OID {}", self.asset, oid);
+            self.signer.log(format_args!(
+                "Canceling {} order with OID {}",
+                self.asset, oid
+            ));
             Action::Cancel(BatchCancel {
                 cancels: vec![Cancel {
                     asset: asset_index,
@@ -299,8 +307,9 @@ impl CancelOrderCmd {
                 fast: false,
             })
         };
-        let response = self.signer.execute(client, |_, _| action).await?;
-        print_statuses(response, true)?;
+        if let Some(response) = self.signer.execute(client, |_, _| action).await? {
+            print_statuses(response, true)?;
+        }
 
         Ok(())
     }
