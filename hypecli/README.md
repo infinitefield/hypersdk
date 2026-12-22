@@ -1,544 +1,408 @@
 # hypecli
 
-A command-line interface for interacting with the [Hyperliquid](https://app.hyperliquid.xyz) protocol.
+A command-line interface for [Hyperliquid](https://app.hyperliquid.xyz), built on [hypersdk](https://github.com/infinitefield/hypersdk).
 
 [![Crates.io](https://img.shields.io/crates/v/hypecli.svg)](https://crates.io/crates/hypecli)
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-blue.svg)](https://opensource.org/licenses/MPL-2.0)
 
-## Overview
-
-`hypecli` is a lightweight CLI tool built on top of [hypersdk](https://github.com/infinitefield/hypersdk) for quick queries and operations on Hyperliquid. It provides fast access to market data, user balances, and DeFi protocol information without writing custom code.
-
 ## Installation
 
-### Quick Install
+Quick install (prebuilt binary):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/infinitefield/hypersdk/main/hypecli/install.sh | sh
 ```
 
-### From crates.io
+From crates.io:
 
 ```bash
 cargo install hypecli
 ```
 
-### From source
+From source:
 
 ```bash
 git clone https://github.com/infinitefield/hypersdk.git
 cd hypersdk/hypecli
-cargo install --path .
+cargo install --path . --force
 ```
 
-## Usage
+Run `hypecli --help` for command help or `hypecli --agent-help` for the full command reference.
+
+## Signers & Keystores
+
+Keystores live in `~/.foundry/keystores/` and are compatible with Foundry `cast`.
 
 ```bash
-hypecli --help
-```
-
-### Account Management
-
-Create and manage Foundry-compatible keystores for signing transactions.
-
-```bash
-# Create a new keystore with a random private key
+# Create and list keystores
 hypecli account create --name my-wallet
-# You'll be prompted to enter and confirm a password
-
-# List all available keystores
 hypecli account list
+
+# Verify a Trezor address without sending a transaction
+hypecli account test-signer --trezor-index 0
 ```
 
-Keystores are stored in `~/.foundry/keystores/` and are compatible with Foundry's `cast` tool. Use the keystore name with `--keystore` in other commands.
+Signed commands accept:
 
-### List HIP-3 DEXes
+- `--private-key 0x...`: direct hex private key
+- `--keystore name`: Foundry keystore (repeat or comma-separate `--keystore k1,k2` for multiple local multisig signers)
+- `--password pass`: keystore password (otherwise prompted; also `HYPECLI_PASSWORD`)
+- `--trezor-index N` / `--trezor-path PATH`: select a Trezor derivation path directly
+- No credential flag: scans connected Ledger and Trezor hardware wallets (Trezor checks saved paths in `~/.cache/hypecli/trezor-paths/`, then derives addresses locally from one xpub up to `--trezor-scan-limit`, default 10)
+- `--chain mainnet|testnet`: target network (default `mainnet`)
 
-List all available HIP-3 perpetual DEXes.
+## Presigning & Submitting Later
+
+Every signed command (single-signer, multisig, and validator) supports `--presign <NONCE_OR_UTC_TIME>` to sign without submitting and print the `ActionRequest` JSON to stdout. Status logs go to stderr, so stdout pipes cleanly.
+
+Accepted `--presign` values (naive timestamps are always UTC):
+
+- Human UTC time: `"2026-12-01 20:30:30"`, `"2026-12-01 20:30:30.500"`, `"2026-12-01 20:30"`
+- RFC3339: `"2026-12-01T20:30:30Z"`, `"2026-12-01T21:30:30+01:00"`
+- Unix milliseconds: `1796157030000`
 
 ```bash
-hypecli dexes
-```
-
-### HIP-3 DEX Operations
-
-Commands for a HIP-3 DEX's deployer, or a sub-deployer it has granted the action.
-
-```bash
-# Show a DEX's deployer, sub-deployers, and per-coin OI caps and funding settings
-hypecli dex info --dex xyz
-
-# Halt trading on a coin, then resume it
-hypecli dex halt \
+# Presign a single-signer transfer to a file
+hypecli send \
   --keystore my-wallet \
-  --coin xyz:SP500
-hypecli dex resume \
-  --keystore my-wallet \
-  --coin xyz:SP500
+  --token USDC \
+  --amount 100 \
+  --destination 0xRecipient... \
+  --presign "2026-12-01 20:30:30" > send.json
 
-# Let another address push oracle prices. Add --revoke to take it back.
-hypecli dex sub-deployer \
-  --keystore my-wallet \
-  --dex xyz \
-  --user 0xOracleSigner... \
-  --permission setOracle
-```
+# Presign a multisig action and print a ready-to-run curl command
+hypecli validator delist \
+  --coin APEX \
+  --multi-sig-addr 0xValidatorMultiSig... \
+  --keystore signer1,signer2 \
+  --local \
+  --presign "2026-12-01 20:30:30" \
+  --curl
 
-HIP-3\* venues (testnet-only) keep an allowlist of users and let the deployer act on their behalf:
-
-```bash
-# Add a user to the allowlist; disallow removes them and clears their flags
-hypecli dex allow --chain testnet --keystore my-wallet --dex test --user 0xUser...
-hypecli dex disallow --chain testnet --keystore my-wallet --dex test --user 0xUser...
-
-# Restrict a user to reducing positions. Add --off to restore full trading.
-hypecli dex reduce-only --chain testnet --keystore my-wallet --dex test --user 0xUser...
-
-# Cancel a user's resting orders and TWAPs on the venue
-hypecli dex cancel-all --chain testnet --keystore my-wallet --dex test --user 0xUser...
-
-# Show a user's approval and flags on every HIP-3* venue
-hypecli dex star-state 0xUser... --chain testnet
-```
-
-To delegate a HIP-3\* operation, pass `--permission hip3Star:<operation>`, e.g. `hip3Star:modifyApproval`. `dex info` prints grants in the same form.
-
-### Validator & Staking Operations
-
-Inspect validators, rotate the consensus hot `signer` wallet, update validator profiles, manage HYPE staking/delegations, and approve agent keys (such as `aqa-publisher`). All validator cold-wallet commands accept `--multi-sig-addr` (and `--local`) for P2P/hardware-wallet multisig coordination; consensus `signer` hot keys in `node_config.json` stay single-key.
-
-```bash
-# List validators or inspect one by name or address (shows signer, multisig config, delegations, agents)
-hypecli validator list
-hypecli validator info infinitefield.xyz
-
-# Rotate the consensus signer hot key from a multisig validator cold wallet
-# (preserves current unjailed status unless --unjailed or --jail is passed)
+# Presign a multisig action with P2P or hardware co-signers (omit --local)
+# Remote co-signers see the UTC nonce before approving in `hypecli multisig sign`
 hypecli validator rotate-signer \
-  --multi-sig-addr 0xYourValidatorMultiSig... \
-  --keystore my-wallet \
+  --multi-sig-addr 0xValidatorMultiSig... \
+  --keystore signer1 \
+  --new-signer 0xNewHotSigner... \
+  --presign "2026-12-01 20:30:30" > rotate.json
+```
+
+Submit a saved payload later with `hypecli submit` (validates signatures and chain before sending):
+
+```bash
+# Submit from a file
+hypecli submit rotate.json
+
+# Submit on testnet
+hypecli submit --chain testnet rotate.json
+
+# Pipe directly from presign into submit
+hypecli validator delist --coin APEX --keystore my-wallet --presign 1796157030000 | hypecli submit
+
+# Convert a saved JSON file into a curl command without submitting
+hypecli submit rotate.json --curl
+```
+
+When using `curl` directly, Hyperliquid returns HTTP `200` for both accepted actions (`{"status":"ok",...}`) and rejections (`{"status":"err",...}`). Check `"status":"ok"` in the response body.
+
+## Validators
+
+Hyperliquid validators use two wallets:
+
+- **Validator cold wallet**: owns staked HYPE, profile, commission, delegations, votes, and agent approvals. Supports `--multi-sig-addr` (local multi-keystore, hardware wallets, or P2P) and `--presign`.
+- **Consensus hot signer**: single key configured in `node_config.json` for consensus and `jail` / `unjail`.
+
+### Inspect Validators
+
+```bash
+# List all validators sorted by stake (add --active-only to filter)
+hypecli validator list
+hypecli validator list --active-only
+
+# Inspect one validator by name or address (signer, multisig config, delegations, agents)
+hypecli validator info infinitefield.xyz
+hypecli validator info 0xValidatorAddress...
+```
+
+### Delist Votes (`validatorL1Vote`)
+
+```bash
+# Vote to delist a perp from a multisig validator wallet
+hypecli validator delist \
+  --coin APEX \
+  --multi-sig-addr 0xValidatorMultiSig... \
+  --keystore signer1,signer2 \
+  --local
+
+# Presign a delist vote for a future UTC time and print a curl command
+hypecli validator delist \
+  --coin APEX \
+  --multi-sig-addr 0xValidatorMultiSig... \
+  --keystore signer1,signer2 \
+  --local \
+  --presign "2026-12-22 09:30:00" \
+  --curl
+```
+
+### Consensus Signer Rotation & Profile Changes
+
+`rotate-signer` and `change-profile` preserve the validator's current `unjailed` status from `validatorSummaries` unless `--unjailed` or `--jail` is passed explicitly.
+
+```bash
+# Rotate the consensus hot signer
+hypecli validator rotate-signer \
+  --multi-sig-addr 0xValidatorMultiSig... \
+  --keystore signer1 \
   --new-signer 0xNewConsensusSigner...
 
-# Update validator profile fields (IP, name, description, commission bps, delegations)
+# Update profile fields (changing --ip automatically jails the validator on L1)
 hypecli validator change-profile \
-  --multi-sig-addr 0xYourValidatorMultiSig... \
-  --keystore my-wallet \
+  --multi-sig-addr 0xValidatorMultiSig... \
+  --keystore signer1 \
   --ip 203.0.113.10 \
+  --name my-validator \
+  --description "Validator node" \
   --commission-bps 100
 
-# Deposit/withdraw HYPE in staking and delegate/undelegate (1 HYPE = 10^8 wei)
-hypecli validator stake-deposit --multi-sig-addr 0xYourValidatorMultiSig... --keystore my-wallet --amount 100
-hypecli validator delegate --multi-sig-addr 0xYourValidatorMultiSig... --keystore my-wallet --validator 0xValidator... --amount 100
+# Register or unregister a validator
+hypecli validator register \
+  --multi-sig-addr 0xValidatorMultiSig... \
+  --keystore signer1 \
+  --ip 203.0.113.10 \
+  --name my-validator \
+  --description "Validator node" \
+  --commission-bps 100 \
+  --consensus-signer 0xConsensusSigner... \
+  --initial-stake 10000
 
-# Approve or rotate a named agent key (e.g. 'publisher' for validatorL1Stream)
+hypecli validator unregister --multi-sig-addr 0xValidatorMultiSig... --keystore signer1
+```
+
+### Staking & Delegations
+
+Amounts are in HYPE (`1 HYPE = 10^8 wei`).
+
+```bash
+# Move HYPE between spot and staking (add --agent for agent-signed cDeposit2)
+hypecli validator stake-deposit --multi-sig-addr 0xValidatorMultiSig... --keystore signer1 --amount 100
+hypecli validator stake-withdraw --multi-sig-addr 0xValidatorMultiSig... --keystore signer1 --amount 100
+
+# Delegate or undelegate staked HYPE
+hypecli validator delegate --multi-sig-addr 0xValidatorMultiSig... --keystore signer1 --validator 0xValidator... --amount 100
+hypecli validator undelegate --multi-sig-addr 0xValidatorMultiSig... --keystore signer1 --validator 0xValidator... --amount 100
+```
+
+### Agent Wallets, Risk-Free Rate Votes, and Jailing
+
+```bash
+# Approve or rotate a named agent wallet (e.g. publisher for validatorL1Stream)
 hypecli validator approve-agent \
-  --multi-sig-addr 0xYourValidatorMultiSig... \
-  --keystore my-wallet \
+  --multi-sig-addr 0xValidatorMultiSig... \
+  --keystore signer1 \
   --agent 0xPublisherAgent... \
   --name publisher
 
-# Jail or unjail from the consensus signer hot wallet
+# Publish an aligned-quote-asset risk-free rate vote (0.04 = 4%)
+hypecli validator vote-rate --private-key 0xAgentOrValidatorKey... --rate 0.04
+
+# Jail or unjail using the consensus hot signer key
 hypecli validator jail --private-key 0xConsensusSignerKey...
 hypecli validator unjail --private-key 0xConsensusSignerKey...
 ```
 
-### List Perpetual Markets
+## Multi-Sig (Local, Hardware & P2P)
 
-List perpetual markets from Hyperliquid or a specific HIP-3 DEX.
+Multi-sig actions coordinate over Iroh P2P gossip (mDNS, DNS, and relay fallback) with no central server, or locally with multiple keystores (`--keystore k1,k2 --local`) or hardware-wallet swapping.
 
-```bash
-# List all Hyperliquid perpetual markets
-hypecli perps
-
-# List perpetual markets from a specific HIP-3 DEX
-hypecli perps --dex xyz
-```
-
-### List Spot Markets
-
-List all spot trading pairs.
+### Setup & Configuration
 
 ```bash
-hypecli spot
+# Convert a normal account to a 2-of-3 multisig
+hypecli to-multisig \
+  --keystore owner \
+  --authorized-user 0xSigner1... \
+  --authorized-user 0xSigner2... \
+  --authorized-user 0xSigner3... \
+  --threshold 2
+
+# Update authorized signers or threshold
+hypecli multisig update \
+  --multi-sig-addr 0xMultiSig... \
+  --keystore signer1 \
+  --authorized-user 0xSigner1... \
+  --authorized-user 0xSigner2... \
+  --threshold 2
+
+# Convert a multisig account back to a normal account
+hypecli to-normal-user --multi-sig-addr 0xMultiSig... --keystore signer1
 ```
 
-### Query Balances
+### Initiating & Co-Signing
 
-Query all balances (spot, perp, and DEX) for a user address.
-
-```bash
-# Pretty format (default)
-hypecli balance 0x1234567890abcdef1234567890abcdef12345678
-
-# Table format for terminal viewing
-hypecli balance 0x1234... --format table
-
-# JSON format for programmatic consumption
-hypecli balance 0x1234... --format json
-
-# Skip querying HIP-3 DEX balances (only show spot and perp)
-hypecli balance 0x1234... --skip-hip3
-```
-
-Shows spot balances, perp account details (account value, margin used, withdrawable, positions), and all HIP-3 DEX balances. Use `--skip-hip3` to skip DEX queries.
-
-### Placing Orders
-
-Place limit or market orders on perpetual markets.
-
-```bash
-# Place a limit buy order for 0.1 BTC at $50,000
-hypecli order limit \
-  --keystore my-wallet \
-  --asset BTC \
-  --side buy \
-  --price 50000 \
-  --size 0.1
-
-# Place a market sell order with slippage protection
-hypecli order market \
-  --keystore my-wallet \
-  --asset ETH \
-  --side sell \
-  --size 1 \
-  --slippage-price 3400
-
-# Cancel an order by OID
-hypecli order cancel \
-  --keystore my-wallet \
-  --asset BTC \
-  --oid 123456789
-```
-
-Time-in-force options: `gtc` (default), `alo` (add liquidity only), `ioc` (immediate or cancel).
-
-### Query Positions
-
-View open perpetual positions for a user address.
-
-```bash
-hypecli positions 0x1234567890abcdef1234567890abcdef12345678
-```
-
-### Query Orders and Fills
-
-List historical orders or trade fills.
-
-```bash
-# List open orders
-hypecli orders list 0x1234567890abcdef1234567890abcdef12345678
-
-# List fills
-hypecli orders fills 0x1234567890abcdef1234567890abcdef12345678
-```
-
-### Sending Assets
-
-Send tokens between accounts, DEXes, or subaccounts.
-
-```bash
-# Send USDC to another address
-hypecli send \
-  --keystore my-wallet \
-  --token USDC \
-  --amount 100 \
-  --destination 0xRecipientAddress...
-
-# Transfer from spot to perp balance
-hypecli send \
-  --keystore my-wallet \
-  --token USDC \
-  --amount 100 \
-  --from spot \
-  --to perp
-```
-
-### Vault Deposits and Withdrawals
-
-Deposit into or withdraw from yield vaults.
-
-```bash
-# Deposit 100 USDC into a vault
-hypecli vault deposit \
-  --keystore my-wallet \
-  --vault 0xVaultAddress... \
-  --amount 100
-
-# Withdraw 50 USDC from a vault
-hypecli vault withdraw \
-  --keystore my-wallet \
-  --vault 0xVaultAddress... \
-  --amount 50
-```
-
-### Subscribe to WebSocket Feeds
-
-Subscribe to real-time WebSocket data feeds.
-
-```bash
-# Subscribe to trades
-hypecli subscribe trades BTC
-
-# Subscribe to order book
-hypecli subscribe book ETH
-```
-
-### Gossip Priority (Dutch Auction)
-
-Hyperliquid's gossip network uses 5 Dutch auction slots (indices 0–4) for read-priority ordering. When you win a slot, your node receives transaction data ~10ms faster per slot level before non-winners see it. All 5 slots reset on a synchronized cycle (~3 minutes).
-
-**How it works:**
-
-| `currentGas`       | Meaning                                              |
-|--------------------|------------------------------------------------------|
-| not null           | Auction RUNNING at displayed price. You can bid now. |
-| null               | Settled — winner set or no bids placed this cycle.   |
-
-When you bid, you pay the **live `currentGas` price** at TX mining time — not your ceiling (`--max`). The difference is refunded automatically. Winning bid amounts are burned from your spot HYPE balance.
-
-Lower slot index = higher priority:
-
-```
-Slot 0 → ~50ms faster than no-bid nodes
-Slot 1 → ~40ms faster
-Slot 2 → ~30ms faster
-Slot 3 → ~20ms faster
-Slot 4 → ~10ms faster
-```
-
-**Check current prices:**
-
-```bash
-hypecli prio status
-```
-
-Output shows when the current cycle started and live prices for all slots:
-
-```
-started 2026-04-20 14:45:00 UTC
-
-Slot          Start      Current      End/Min
-------------------------------------------------
-0               1.0      0.50157            -
-1               1.0        0.1000            -
-2               0.1        0.1000            -
-...
-```
-
-`Start` is the opening price, `Current` is the live decaying Dutch price, `End/Min` is the floor (set after settlement).
-
-**Place a bid:**
-
-```bash
-hypecli prio bid \
-  --keystore if_dev \
-  --ip 52.196.250.75 \
-  --max 1 \
-  --slot 0
-```
-
-If `currentGas == 0.50157`, you pay exactly `0.50157 HYPE` at mining time. Any amount between `currentGas` and `--max` is refunded. If `currentGas >= --max`, bidding is skipped.
-
-### Features
-
-#### Multi-Signature Transactions (P2P)
-
-Coordinate multi-signature transactions using decentralized peer-to-peer gossip, without relying on a centralized server.
-
-##### Initiating an Asset Transfer
-
-The initiator creates a transaction proposal and waits for authorized signers to connect and sign:
+Initiator starts a session and gets a connection ticket when local signers are below threshold:
 
 ```bash
 hypecli send \
-  --multi-sig-addr 0xYourMultiSigWallet... \
-  --chain Mainnet \
-  --destination 0xRecipient... \
+  --multi-sig-addr 0xMultiSig... \
+  --keystore signer1 \
   --token USDC \
   --amount 100 \
-  --keystore my-wallet
+  --destination 0xRecipient...
 ```
 
-Without signing credentials, `hypecli` searches connected Ledger and Trezor devices.
-Add `--local` to require all signatures locally. For internal transfers, omit
-`--destination` and use `--from` / `--to` (for example, `perp` to `spot`);
-the destination defaults to the multisig account. The older
-`hypecli multisig send-asset` command remains supported.
-
-**Output:**
-
-```
-Using signer 0xSigner1...
-Authorized users: [0xSigner1..., 0xSigner2..., 0xSigner3...]
-
-hypecli multisig sign --multi-sig-addr 0xYourMultiSigWallet... --chain Mainnet --connect endpoint...
-
-Authorized 1/2
-```
-
-The command displays a connection ticket that other signers can use to connect. It waits until the signature threshold is met, then submits the transaction.
-
-##### Supplying USDC to Earn
-
-Add `--multi-sig-addr` to supply USDC from a multisig account:
-
-```bash
-hypecli earn supply \
-  --multi-sig-addr 0x1111111111111111111111111111111111111111 \
-  --keystore my-wallet \
-  --token USDC \
-  --amount 100
-```
-
-Replace the address with your multisig account. Other signers join using the printed
-`hypecli multisig sign` command. Add `--local` to require enough local signers
-without starting P2P coordination. `earn withdraw` supports the same flags.
-Select the reserve with `--token USDC` or `--token USDT0`, just like `hypecli send`.
-Symbols are case-insensitive; numeric indexes also work. USDC is the default.
-The same token syntax works for supply, withdrawal, and status.
-Omitting `--amount` supplies or withdraws the maximum.
-Query the multisig position with `hypecli earn status --user <MULTISIG_ADDRESS>`.
-
-##### Converting Back to a Normal User
-
-Convert a multisig account back to a normal user:
-
-```bash
-hypecli to-normal-user \
-  --multi-sig-addr 0xYourMultiSigWallet... \
-  --keystore my-wallet
-```
-
-The command collects the required signatures through the same local or P2P
-flow as other multisig actions. The older
-`hypecli multisig convert-to-normal-user` command remains supported.
-
-##### Multisig on Other Actions
-
-The same `--multi-sig-addr <ADDRESS>` and `--local` options work on:
-
-- `order limit`, `order market`, and `order cancel`
-- `vault deposit` and `vault withdraw`
-- `outcome split`, `outcome merge`, `outcome merge-question`, and `outcome negate`
-- `dex halt`, `dex resume`, `dex sub-deployer`, `dex allow`, `dex disallow`, `dex reduce-only`, and `dex cancel-all`
-- `validator rotate-signer`, `validator change-profile`, `validator register`, `validator unregister`, `validator jail`, `validator unjail`, `validator stake-deposit`, `validator stake-withdraw`, `validator delegate`, `validator undelegate`, `validator approve-agent`, and `validator vote-rate`
-- `prio bid`
-
-These commands, Send, and Earn share the same software-key, Ledger, and Trezor
-signing flow. Omit `--multi-sig-addr` to sign with a single wallet. Multisig
-participants must be authorized signers of the target account; other participants
-join with `hypecli multisig sign`. `--local` requires `--multi-sig-addr`.
-
-Automated `twap` still requires a private key or keystore because it continuously
-places, modifies, and cancels orders.
-
-##### Signing a Transaction
-
-Other authorized signers connect to the initiator using the endpoint ticket:
+Co-signers inspect the action (and UTC nonce) and approve with `y`:
 
 ```bash
 hypecli multisig sign \
-  --multi-sig-addr 0xYourMultiSigWallet... \
-  --chain Mainnet \
-  --connect endpoint... \
-  --keystore another-wallet
+  --multi-sig-addr 0xMultiSig... \
+  --chain mainnet \
+  --connect <ENDPOINT_TICKET> \
+  --keystore signer2
 ```
 
-**Output:**
+Add `--local` to require all signatures locally without opening P2P gossip.
 
-```
-Signer found using 0xSigner2...
-Neighbor up: abc123...
-SendAsset {
-    destination: 0xRecipient...,
-    token: "USDC",
-    amount: 100,
-    ...
-}
-Accept (y/n)?
-```
+`--multi-sig-addr`, `--local`, `--presign`, and `--curl` work on:
 
-The signer reviews the transaction details and types `y` to approve or `n` to reject.
+- `send` (and legacy `multisig send-asset`)
+- `order limit`, `order market`, `order cancel`
+- `earn supply`, `earn withdraw`
+- `vault deposit`, `vault withdraw`
+- `outcome split`, `outcome merge`, `outcome merge-question`, `outcome negate`
+- `dex halt`, `dex resume`, `dex sub-deployer`, `dex allow`, `dex disallow`, `dex reduce-only`, `dex cancel-all`
+- `validator rotate-signer`, `change-profile`, `register`, `unregister`, `jail`, `unjail`, `stake-deposit`, `stake-withdraw`, `delegate`, `undelegate`, `approve-agent`, `vote-rate`, `delist`
+- `prio bid`
+- `to-normal-user` (and `multisig convert-to-normal-user`), `multisig update`, and (`--presign`/`--curl`) `to-multisig`
 
-**Signer Options:**
+## Useful Commands
 
-You can provide signing credentials via:
-
-- `--private-key 0x...` - Direct private key (hex format)
-- `--keystore filename` - Foundry keystore file (prompts for password)
-- `--trezor-index N` - Select Trezor address `m/44'/60'/0'/0/N` directly
-- `--trezor-path PATH` - Select a full Trezor derivation path directly
-- No flag - Automatically searches connected Ledger and Trezor devices
-
-Trezor discovery checks saved paths, then requests one xpub for `m/44'/60'/0'/0`
-and derives candidate addresses locally. It searches indices 0–9 by default;
-`--trezor-scan-limit N` changes that limit. Explicit paths or indices skip discovery
-and cannot be combined with private-key or keystore credentials. Without an
-authorized-address filter, Trezor uses index 0 unless a path or index is specified.
-
-Successful address-to-path matches are saved in `~/.cache/hypecli/trezor-paths/`
-and checked against the connected wallet before reuse. No xpubs, private keys,
-passphrases, or session IDs are saved. Delete that directory to clear the hints.
-The same options apply when rescanning after swapping hardware wallets.
-
-`hypecli account test-signer --trezor-index N` tests the selected address by
-signing a test message and verifying its signature; it submits no transaction.
-
-For keystores:
+### Markets & Account Queries
 
 ```bash
-# With password prompt
-hypecli multisig sign --keystore my-wallet --connect endpoint...
+# List perpetuals, spot markets, and HIP-3 DEXes
+hypecli perps
+hypecli perps --dex xyz
+hypecli spot
+hypecli dexes
 
-# With password flag (less secure, visible in history)
-hypecli multisig sign --keystore my-wallet --password mypass --connect endpoint...
+# Query all balances (spot, perp, and all HIP-3 DEXes)
+hypecli balance 0xAddress...
+hypecli balance 0xAddress... --format table
+hypecli balance 0xAddress... --format json --skip-hip3
+
+# Query open positions, historical orders, and fills
+hypecli positions 0xAddress... --format table
+hypecli orders list 0xAddress... --coin BTC
+hypecli orders fills 0xAddress... --format json
 ```
 
-**How P2P Multi-Sig Works:**
+### Orders & Stealth TWAP
 
-1. **Decentralized**: Uses Iroh's gossip protocol for peer-to-peer communication
-2. **No Server**: No centralized coordinator required
-3. **NAT Traversal**: Supports mDNS and DNS discovery with relay fallback
-4. **Secure**: Each signer reviews and cryptographically signs the exact transaction
-5. **Threshold**: Collects signatures until the on-chain threshold is met
-6. **Privacy**: Ephemeral keys used for P2P connections
+Asset names use `BTC` (perp), `PURR/USDC` (spot), or `xyz:BTC` (HIP-3 perp).
 
-**Network Discovery:**
+```bash
+# Place a limit order (tif: gtc, alo, ioc)
+hypecli order limit --keystore my-wallet --asset BTC --side buy --price 50000 --size 0.1 --tif gtc
 
-The CLI uses multiple discovery mechanisms:
+# Place a market order with slippage cap
+hypecli order market --keystore my-wallet --asset ETH --side sell --size 1 --slippage-price 3400
 
-- **mDNS**: Discovers peers on the local network
-- **DNS**: Uses the n0 relay network for discovery
-- **Direct Connect**: Uses endpoint tickets for direct peer connections
+# Cancel by OID or CLOID
+hypecli order cancel --keystore my-wallet --asset BTC --oid 123456789
+hypecli order cancel --keystore my-wallet --asset BTC --cloid 0x0123456789abcdef0123456789abcdef
 
-This allows signers to coordinate from anywhere, even behind NATs or firewalls.
+# Stealth TWAP: split 1 BTC across 10 randomized IOC slices over 5 minutes
+hypecli twap --keystore my-wallet --asset BTC --side buy --size 1 --slices 10 --duration 300 --slippage-pct 0.5
 
-## Documentation
+# Quote-mode TWAP: chase top-of-book with ALO maker orders
+hypecli twap --keystore my-wallet --asset ETH --side sell --size 10 --slices 5 --duration 600 --quote
+```
+
+### Transfers, Earn & Vaults
+
+```bash
+# Send to another user
+hypecli send --keystore my-wallet --token USDC --amount 100 --destination 0xRecipient...
+
+# Transfer between your own perp, spot, and HIP-3 DEX balances (omit --destination)
+hypecli send --keystore my-wallet --token USDC --amount 100 --from perp --to spot
+hypecli send --keystore my-wallet --token USDC --amount 100 --from perp --to xyz
+
+# Hyperliquid Earn (omit --amount for max; token can be USDC, USDT0, or numeric index)
+hypecli earn status --user 0xAddress... --token USDC
+hypecli earn supply --keystore my-wallet --token USDC --amount 100
+hypecli earn withdraw --keystore my-wallet --token USDC
+
+# Vaults
+hypecli vault details --vault 0xVault... --user 0xAddress...
+hypecli vault deposit --keystore my-wallet --vault 0xVault... --amount 100
+hypecli vault withdraw --keystore my-wallet --vault 0xVault... --amount 50
+```
+
+### HIP-4 Outcomes
+
+```bash
+hypecli outcome list --chain testnet
+hypecli outcome split --chain testnet --keystore my-wallet --outcome 12 --amount 100
+hypecli outcome merge --chain testnet --keystore my-wallet --outcome 12
+hypecli outcome merge-question --chain testnet --keystore my-wallet --question 3
+hypecli outcome negate --chain testnet --keystore my-wallet --question 3 --outcome 12 --amount 50
+```
+
+### HIP-3 DEX Deployers
+
+```bash
+# Inspect deployer config, sub-deployers, OI caps, and funding settings
+hypecli dex info --dex xyz
+
+# Halt or resume a coin
+hypecli dex halt --keystore my-wallet --coin xyz:SP500
+hypecli dex resume --keystore my-wallet --coin xyz:SP500
+
+# Grant or revoke a sub-deployer permission (prefix HIP-3* permissions with hip3Star:)
+hypecli dex sub-deployer --keystore my-wallet --dex xyz --user 0xSubDeployer... --permission setOracle
+hypecli dex sub-deployer --keystore my-wallet --dex xyz --user 0xSubDeployer... --permission setOracle --revoke
+
+# HIP-3* allowlist controls (testnet-only)
+hypecli dex allow --chain testnet --keystore my-wallet --dex test --user 0xUser...
+hypecli dex disallow --chain testnet --keystore my-wallet --dex test --user 0xUser...
+hypecli dex reduce-only --chain testnet --keystore my-wallet --dex test --user 0xUser...
+hypecli dex cancel-all --chain testnet --keystore my-wallet --dex test --user 0xUser...
+hypecli dex star-state 0xUser... --chain testnet
+```
+
+### Gossip Priority Auction
+
+5 Dutch auction slots (0-4) reset every ~3 minutes. Slot 0 is highest priority (~10 ms faster per slot level). Bids pay the live `currentGas` price at mining time; the difference up to `--max` is refunded.
+
+```bash
+hypecli prio status
+hypecli prio bid --keystore my-wallet --ip 203.0.113.10 --max 1 --slot 0
+```
+
+### WebSocket Subscriptions
+
+```bash
+hypecli subscribe trades --asset BTC
+hypecli subscribe bbo --asset PURR/USDC --format json
+hypecli subscribe orderbook --asset ETH --depth 20
+hypecli subscribe candles --asset xyz:BTC --interval 5m
+hypecli subscribe all-mids --filter BTC,ETH
+hypecli subscribe order-updates --user 0xAddress...
+hypecli subscribe fills --user 0xAddress...
+```
+
+### Morpho Queries (HyperEVM)
+
+```bash
+hypecli morpho-position --address 0xAddress...
+hypecli morpho-apy --market 0xMarketId...
+hypecli morpho-vault-apy --vault 0xVaultAddress...
+```
+
+## Documentation & License
 
 - [hypersdk Documentation](https://docs.rs/hypersdk)
 - [Hyperliquid API Docs](https://hyperliquid.gitbook.io/hyperliquid-docs/)
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-Ideas for contributions:
-
-- Morpho supply/borrow operations (deposit, withdraw, borrow, repay)
-- Uniswap V3 swap and liquidity operations
-- Configuration file support (for default keystore, chain, etc.)
-- Interactive/repl mode
-- Performance optimizations
-
-## License
-
-This project is licensed under the Mozilla Public License 2.0 - see the [LICENSE](../LICENSE) file for details.
-
-## Support
-
-- GitHub Issues: [Report bugs or request features](https://github.com/infinitefield/hypersdk/issues)
-- Documentation: [docs.rs/hypersdk](https://docs.rs/hypersdk)
-
----
-
-**Note**: This CLI is not officially affiliated with Hyperliquid. It is a community-maintained project built on hypersdk.
+- Licensed under [MPL-2.0](../LICENSE). Community-maintained; not officially affiliated with Hyperliquid.
