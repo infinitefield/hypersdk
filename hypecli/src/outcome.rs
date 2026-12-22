@@ -122,16 +122,19 @@ pub struct OutcomeSplitCmd {
 impl OutcomeSplitCmd {
     pub async fn run(self) -> anyhow::Result<()> {
         let client = HttpClient::new(self.signer.chain);
-        println!(
+        self.signer.log(format_args!(
             "Splitting {} of the quote token into outcome {}",
             self.amount, self.outcome
-        );
-        self.signer
+        ));
+        if self
+            .signer
             .execute_default(client, |_, _| {
                 Action::UserOutcome(UserOutcomeAction::split(self.outcome, self.amount))
             })
-            .await?;
-        println!("Split successfully.");
+            .await?
+        {
+            println!("Split successfully.");
+        }
         Ok(())
     }
 }
@@ -156,15 +159,24 @@ impl OutcomeMergeCmd {
     pub async fn run(self) -> anyhow::Result<()> {
         let client = HttpClient::new(self.signer.chain);
         match self.amount {
-            Some(amount) => println!("Merging {} shares of outcome {}", amount, self.outcome),
-            None => println!("Merging all available shares of outcome {}", self.outcome),
+            Some(amount) => self.signer.log(format_args!(
+                "Merging {} shares of outcome {}",
+                amount, self.outcome
+            )),
+            None => self.signer.log(format_args!(
+                "Merging all available shares of outcome {}",
+                self.outcome
+            )),
         }
-        self.signer
+        if self
+            .signer
             .execute_default(client, |_, _| {
                 Action::UserOutcome(UserOutcomeAction::merge(self.outcome, self.amount))
             })
-            .await?;
-        println!("Merged successfully.");
+            .await?
+        {
+            println!("Merged successfully.");
+        }
         Ok(())
     }
 }
@@ -189,21 +201,27 @@ impl OutcomeMergeQuestionCmd {
     pub async fn run(self) -> anyhow::Result<()> {
         let client = HttpClient::new(self.signer.chain);
         match self.amount {
-            Some(amount) => println!("Merging {} across question {}", amount, self.question),
-            None => println!(
+            Some(amount) => self.signer.log(format_args!(
+                "Merging {} across question {}",
+                amount, self.question
+            )),
+            None => self.signer.log(format_args!(
                 "Merging all available outcome sets of question {}",
                 self.question
-            ),
+            )),
         }
-        self.signer
+        if self
+            .signer
             .execute_default(client, |_, _| {
                 Action::UserOutcome(UserOutcomeAction::merge_question(
                     self.question,
                     self.amount,
                 ))
             })
-            .await?;
-        println!("Merged successfully.");
+            .await?
+        {
+            println!("Merged successfully.");
+        }
         Ok(())
     }
 }
@@ -231,11 +249,12 @@ pub struct OutcomeNegateCmd {
 impl OutcomeNegateCmd {
     pub async fn run(self) -> anyhow::Result<()> {
         let client = HttpClient::new(self.signer.chain);
-        println!(
+        self.signer.log(format_args!(
             "Negating {} shares of outcome {} within question {}",
             self.amount, self.outcome, self.question
-        );
-        self.signer
+        ));
+        if self
+            .signer
             .execute_default(client, |_, _| {
                 Action::UserOutcome(UserOutcomeAction::negate(
                     self.question,
@@ -243,8 +262,10 @@ impl OutcomeNegateCmd {
                     self.amount,
                 ))
             })
-            .await?;
-        println!("Negated successfully.");
+            .await?
+        {
+            println!("Negated successfully.");
+        }
         Ok(())
     }
 }

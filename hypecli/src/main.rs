@@ -10,6 +10,7 @@ mod orders;
 mod orders_list;
 mod outcome;
 mod positions;
+mod presign;
 mod prio;
 mod send;
 mod subscribe;
@@ -33,6 +34,7 @@ use orders::OrderCmd;
 use orders_list::OrdersCmd;
 use outcome::OutcomeCmd;
 use positions::PositionsCmd;
+use presign::SubmitCmd;
 use prio::PrioCmd;
 use send::SendCmd;
 use subscribe::SubscribeCmd;
@@ -96,6 +98,8 @@ enum Command {
     /// Subscribe to real-time WebSocket data feeds
     #[command(subcommand)]
     Subscribe(SubscribeCmd),
+    /// Submit a presigned ActionRequest JSON payload to the exchange
+    Submit(SubmitCmd),
     /// Send assets between accounts, DEXes, or subaccounts
     Send(SendCmd),
     /// Vault deposit and withdrawal commands
@@ -135,6 +139,7 @@ impl Command {
             Self::Order(cmd) => cmd.run().await,
             Self::Outcome(cmd) => cmd.run().await,
             Self::Subscribe(cmd) => cmd.run().await,
+            Self::Submit(cmd) => cmd.run().await,
             Self::Send(cmd) => cmd.run().await,
             Self::Vault(cmd) => cmd.run().await,
             Self::Validator(cmd) => cmd.run().await,
@@ -220,7 +225,10 @@ Commands that modify state (orders, transfers, etc.) require authentication via 
 
 Orders, sends, Earn, vault transfers, outcome operations, DEX deployer actions, validator
 operations, and priority bids support Ledger and Trezor. Add --multi-sig-addr <ADDRESS> for
-multisig and --local to require local signers.
+multisig and --local to require local signers. Add --presign <NONCE_OR_UTC_TIME> (unix ms or
+UTC time like "2026-12-01 20:30:30") to emit the signed ActionRequest JSON without submitting,
+optionally with --curl to print a curl command. Submit later with `hypecli submit <FILE>` (or
+stdin).
 Automated TWAP requires a private key or keystore for continuous signing.
 
 Agent (API wallet) private keys are accepted for L1 actions (orders, TWAP, vault transfers,

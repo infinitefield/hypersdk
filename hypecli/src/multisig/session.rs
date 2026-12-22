@@ -7,7 +7,7 @@ use alloy::signers::Signer;
 use hypersdk::{
     Address,
     hypercore::{
-        self, HttpClient, Signature,
+        self, Signature,
         api::{self, Action, MultiSigAction, MultiSigPayload},
     },
 };
@@ -43,19 +43,21 @@ pub(super) fn connecting_spinner() -> ProgressBar {
     pb
 }
 
-/// Execute a multisig action by collecting signatures from authorized signers.
+/// Collect signatures from authorized signers and build the signed multisig `ActionRequest`.
 ///
-/// This is the core multisig execution logic used by all multisig commands.
-pub(crate) async fn execute_multisig_action(
+/// Diagnostic and interactive prompts are written to stderr so stdout remains clean
+/// for presigned JSON/curl output.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sign_multisig_action(
     multi_sig_addr: Address,
-    hl: HttpClient,
+    chain: hypercore::Chain,
     signers: Vec<Box<dyn Signer + Send + Sync>>,
     inner_action: Action,
     nonce: u64,
     multisig_config: &hypersdk::hypercore::MultiSigConfig,
     local: bool,
     trezor_args: &crate::trezor::TrezorArgs,
-) -> anyhow::Result<api::OkResponse> {
+) -> anyhow::Result<api::ActionRequest> {
     let lead_signer = signers
         .first()
         .ok_or_else(|| anyhow::anyhow!("no signers found"))?;
@@ -74,16 +76,16 @@ pub(crate) async fn execute_multisig_action(
         if multisig_config.authorized_users.contains(&signer.address())
             && !signed_addresses.contains(&signer.address())
         {
-            println!(
+            eprintln!(
                 "Using local signer {} to sign message:\n{action:#?}",
                 signer.address()
             );
-            let signature = action.sign(signer, nonce, hl.chain()).await?;
+            let signature = action.sign(signer, nonce, chain).await?;
             record_signature(
                 &action,
                 signature,
                 nonce,
-                hl.chain(),
+                chain,
                 &multisig_config.authorized_users,
                 &mut signatures,
                 &mut signed_addresses,
@@ -97,7 +99,7 @@ pub(crate) async fn execute_multisig_action(
             &mut signatures,
             &mut signed_addresses,
             nonce,
-            &hl,
+            chain,
             multi_sig_addr,
             multisig_config,
             trezor_args,
@@ -113,35 +115,22 @@ pub(crate) async fn execute_multisig_action(
     }
 
     let multi_sig_action = MultiSigAction {
-        signature_chain_id: hl.chain().arbitrum_id().to_owned(),
+        signature_chain_id: chain.arbitrum_id().to_owned(),
         signatures,
         payload: action,
     };
 
-    let req = hypercore::signing::multisig_lead_msg(
-        lead_signer,
-        multi_sig_action,
-        nonce,
-        None,
-        None,
-        hl.chain(),
-    )
-    .await?;
-
-    match hl.send(req).await? {
-        api::Response::Ok(response) => Ok(response),
-        api::Response::Err(err) => {
-            anyhow::bail!("{err}");
-        }
-    }
+    hypercore::signing::multisig_lead_msg(lead_signer, multi_sig_action, nonce, None, None, chain)
+        .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn collect_remote_signatures(
     action: &MultiSigPayload,
     signatures: &mut Vec<Signature>,
     signed_addresses: &mut Vec<Address>,
     nonce: u64,
-    hl: &HttpClient,
+    chain: hypercore::Chain,
     multi_sig_addr: Address,
     multisig_config: &hypersdk::hypercore::MultiSigConfig,
     trezor_args: &crate::trezor::TrezorArgs,
@@ -159,7 +148,7 @@ async fn collect_remote_signatures(
     pb.set_position(signatures.len() as u64);
 
     while signatures.len() < multisig_config.threshold {
-        println!(
+        eprintln!(
             "Swap hardware wallet and press Enter to scan, or any other key to wait for P2P peers."
         );
         let mut input = [0u8; 1];
@@ -174,17 +163,17 @@ async fn collect_remote_signatures(
         )
         .await?;
         if new_signers.is_empty() {
-            println!("No new hardware wallets found.");
+            eprintln!("No new hardware wallets found.");
             continue;
         }
         for signer in &new_signers {
-            println!("Found new signer {}", signer.address());
-            let signature = action.sign(signer, nonce, hl.chain()).await?;
+            eprintln!("Found new signer {}", signer.address());
+            let signature = action.sign(signer, nonce, chain).await?;
             if record_signature(
                 action,
                 signature,
                 nonce,
-                hl.chain(),
+                chain,
                 &multisig_config.authorized_users,
                 signatures,
                 signed_addresses,
@@ -209,7 +198,7 @@ async fn collect_remote_signatures(
     while signatures.len() < multisig_config.threshold {
         pb.set_message(format!(
             "Authorized users: {:?}\n{msgs}\nhypecli multisig sign --multi-sig-addr {} --chain {} --connect {}",
-            multisig_config.authorized_users, multi_sig_addr, hl.chain(), ticket
+            multisig_config.authorized_users, multi_sig_addr, chain, ticket
         ));
 
         tokio::select! {
@@ -219,7 +208,7 @@ async fn collect_remote_signatures(
             }
             Some(signature) = rx.recv() => {
                 writeln!(&mut msgs, "> Receive signature {signature}")?;
-                match record_signature(action, signature, nonce, hl.chain(), &multisig_config.authorized_users,
+                match record_signature(action, signature, nonce, chain, &multisig_config.authorized_users,
                     signatures, signed_addresses) {
                     Ok(true) => pb.inc(1),
                     Ok(false) => writeln!(&mut msgs, "> Ignored duplicate signer")?,
@@ -358,7 +347,7 @@ pub(super) mod proto {
                         Some(Ok(Message::Hello)) => {}
                         None => break Ok(()),
                         _ => {
-                            println!("received unexpected msg");
+                            eprintln!("received unexpected msg");
                         }
                     }
                 }
@@ -405,7 +394,7 @@ mod tests {
         assert!(
             record_signature(
                 &action,
-                first_sig.clone(),
+                first_sig,
                 nonce,
                 Chain::Mainnet,
                 &authorized,
@@ -417,7 +406,7 @@ mod tests {
         assert!(
             !record_signature(
                 &action,
-                first_sig.clone(),
+                first_sig,
                 nonce,
                 Chain::Mainnet,
                 &authorized,
@@ -468,5 +457,76 @@ mod tests {
         );
         assert_eq!(signatures.len(), 2);
         assert_eq!(addresses, authorized);
+    }
+
+    #[tokio::test]
+    async fn sign_multisig_action_presigns_validator_and_user_signed_actions_for_given_nonce() {
+        let lead = PrivateKeySigner::random();
+        let cosigner = PrivateKeySigner::random();
+        let account: Address = "0x1111111111111111111111111111111111111111"
+            .parse()
+            .unwrap();
+        let config = hypercore::MultiSigConfig {
+            authorized_users: vec![lead.address(), cosigner.address()],
+            threshold: 2,
+        };
+        let nonce = crate::presign::parse_presign_nonce("2026-12-01 20:30:30").unwrap();
+        let trezor = crate::trezor::TrezorArgs::default();
+
+        let actions = [
+            Action::ValidatorL1Vote(api::ValidatorL1Vote {
+                delist: "PNUT".into(),
+            }),
+            Action::ApproveAgent(api::ApproveAgent {
+                signature_chain_id: Chain::Mainnet.arbitrum_id().to_owned(),
+                hyperliquid_chain: Chain::Mainnet,
+                agent_address: Address::repeat_byte(0xab),
+                agent_name: Some("publisher".into()),
+                nonce,
+            }),
+        ];
+
+        for action in actions {
+            let signers: Vec<Box<dyn Signer + Send + Sync>> =
+                vec![Box::new(lead.clone()), Box::new(cosigner.clone())];
+            let request = sign_multisig_action(
+                account,
+                Chain::Mainnet,
+                signers,
+                action,
+                nonce,
+                &config,
+                true,
+                &trezor,
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(request.nonce, nonce);
+            let json = serde_json::to_string_pretty(&request).unwrap();
+            let decoded: api::ActionRequest = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                crate::presign::validate_action_request(&decoded, Chain::Mainnet).unwrap(),
+                lead.address()
+            );
+            let Action::MultiSig(multi) = decoded.action else {
+                panic!("expected MultiSig action");
+            };
+            assert_eq!(multi.signatures.len(), 2);
+            assert_eq!(
+                multi
+                    .payload
+                    .recover(&multi.signatures[0], nonce, Chain::Mainnet)
+                    .unwrap(),
+                lead.address()
+            );
+            assert_eq!(
+                multi
+                    .payload
+                    .recover(&multi.signatures[1], nonce, Chain::Mainnet)
+                    .unwrap(),
+                cosigner.address()
+            );
+        }
     }
 }

@@ -44,11 +44,13 @@ async fn execute_transfer(cmd: VaultTransferCmd, is_deposit: bool) -> anyhow::Re
         ("Withdrawing", "Withdrawn")
     };
     let client = HttpClient::new(cmd.signer.chain);
-    println!("{} ${} vault {}", verb, cmd.amount, cmd.vault);
+    cmd.signer
+        .log(format_args!("{} ${} vault {}", verb, cmd.amount, cmd.vault));
     let usd = (cmd.amount * Decimal::from(1_000_000))
         .to_u64()
         .ok_or_else(|| anyhow::anyhow!("vault transfer amount out of range"))?;
-    cmd.signer
+    if cmd
+        .signer
         .execute_default(client, |_, _| {
             Action::VaultTransfer(VaultTransfer {
                 vault_address: cmd.vault,
@@ -56,8 +58,10 @@ async fn execute_transfer(cmd: VaultTransferCmd, is_deposit: bool) -> anyhow::Re
                 usd,
             })
         })
-        .await?;
-    println!("{} successfully.", past);
+        .await?
+    {
+        println!("{} successfully.", past);
+    }
     Ok(())
 }
 
