@@ -6,10 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- WebSocket subscription `l2` through `Subscription::L2` and `Incoming::L2`, plus `L2Book::apply` to apply its updates.
+- Agent-signed staking deposit `Action::CDeposit2` (`HttpClient::stake_agent`).
+- `hypecli validator` subcommands (`list`, `info`, `rotate-signer`, `change-profile`, `register`, `unregister`, `jail`, `unjail`, `stake-deposit`, `stake-withdraw`, `delegate`, `undelegate`, `approve-agent`, `vote-rate`) with `--multi-sig-addr` P2P and hardware-wallet multisig support.
+
+### Changed
+
+- **Breaking**: no public type or `HttpClient` method returns `serde_json::Value` any more. Every info response is modelled: `user_non_funding_ledger_updates` returns `Vec<LedgerEntry>` (one `LedgerUpdate` variant per ledger `type`, including those added to the docs in December 2026), and `meta_and_asset_ctxs`, `spot_meta_and_asset_ctxs`, `all_perp_metas`, `perp_annotation`, `perp_concise_annotations`, `spot_deploy_state`, `portfolio`, `referral`, `delegator_history`, `delegator_rewards`, the borrow/lend queries, `outcome_templates`, `simple_open_orders`, `leading_vaults`, `subaccounts2`, `twap_history`, `validator_l1_votes`, `validator_summaries`, `vault_summaries` and `web_data2` return their own types. `UserFees`, `TokenDetails` and `PerpDexLimits` have typed fields. On the WebSocket, `Incoming::WebData3` is now a newtype variant holding `WebData3`, `Incoming::OutcomeMetaUpdates` holds `Vec<OutcomeMetaUpdate>`, `Incoming::TwapStates::states` is `Vec<(u64, TwapState)>` and `Incoming::UserNonFundingLedgerUpdates::updates` is `Vec<LedgerEntry>`.
+- **Breaking**: JSON the SDK cannot model is a `RawJson`: the fallback variants (`LedgerUpdate::Unknown`, `OutcomeMetaUpdate::Unknown`, `UserEvent::Unknown`, `SubDeployerPermission::Other`, `OutcomeQuestionState::Other`), fields never seen non-null (`UserFees::trial`, `ExchangeStatus::special_statuses`, `ValidatorL1Vote::action`) and WebSocket posts (`PostRequest::Info`, and `PostResponsePayload::Info`, which now carries a `PostInfoResponse` with a `parse` method). A known `type` whose fields stop parsing is an error, not `Unknown`.
+- **Breaking**: removed `HttpClient::liquidatable`. The exchange rejects the request on mainnet and testnet.
+- **Breaking**: `Incoming::UserFundings::fundings` is now `Vec<UserFunding>`. The `userFundings` feed sends flat entries without the `delta` wrapper and `hash` of the `userFunding` info reply, so every frame of it failed to parse.
+- **Breaking**: `Liquidation::liquidated_user` is now `Option<Address>`.
+- **Breaking**: `HttpClient::multi_sig_config` now returns `Option<MultiSigConfig>`. The exchange answers `null` for an account that is not a multisig, which failed with `invalid type: null, expected struct MultiSigConfig`.
+- **Breaking**: `TokenDetails::deploy_gas` is now `Option<Decimal>` and `TokenDetails::deploy_time` is now `Option<DeployTime>`, which holds either the timestamp string or an integer.
+- **Breaking**: `Action::CDeposit` and `Action::CWithdraw` now carry `CDepositAction` and `CWithdrawAction` and sign as user-signed EIP-712 actions (and multisig EIP-712 payloads) matching the exchange API.
+- Updated `hypersdk` and `hypecli` dependencies (`alloy` 2.6.1, `iroh` 1.5.0, `clap` 4.6.9, `serde_with` 3.25.0, `anyhow` 1.0.105, `url` 2.5.9, `bytes` 1.12.2, `rand` 0.10.4).
+
 ### Fixed
 
-- `hypercore::spot_tokens`, `perp_dexes`, `perp_markets` and `outcome_meta` check the HTTP status before decoding, so a rate-limited call returns an `ApiError` with the status instead of a JSON decode error.
-- Updated hypecli's SDK dependency requirement to 0.3.0 so release builds resolve the local SDK.
+- `hypercore::spot_tokens`, `spot_markets`, `perp_dexes`, `perp_markets`, `outcome_meta` and `outcomes` check the HTTP status before decoding, so a rate-limited call returns an `ApiError` with the status instead of a JSON decode error (#105).
+- `HttpClient::user_star_state` returns an empty state instead of failing with `invalid type: null, expected struct UserStarState` for a user no HIP-3\* venue has approved.
+- `HttpClient::vault_details` no longer fails with ``unknown variant `parent`, expected `normal` `` for HLP and its child vaults: `VaultRelationshipType` now has `Parent` and `Child`.
+- `HttpClient::withdraw` (`Action::Withdraw3`) now signs the EIP-712 type `HyperliquidTransaction:Withdraw` used by the exchange and the Python SDK, instead of `HyperliquidTransaction:Withdraw3`.
+- `hyperevm::uniswap::sqrt_x96_to_price` no longer panics when `decimals0 + decimals1 > 28` or truncates fractional prices before squaring, and `get_pool_price` and `pool_price_from` return an error when a pool price exceeds `Decimal::MAX` (#111).
+- `userFills` snapshots no longer fail when an older liquidation fill omits `liquidatedUser` (#107).
+- `perps_from` no longer fails with `collateral token index out of bounds`, or picks the wrong collateral token, for a HIP-3 dex whose collateral token index is past the first gap in the `spotMeta` token indices.
+- `HttpClient::subaccounts` returns an empty list instead of a deserialization error for a user with no subaccounts, for which the exchange answers `null`.
+- `HttpClient::token_details` no longer fails with `invalid type: string "0.0", expected u64` for every token that has a `deployGas` or `deployTime`: the exchange sends `deployGas` as a decimal string and `deployTime` as an ISO timestamp.
+- `to_wei` no longer returns a value ten times too small for amounts whose scaled mantissa needs more than 96 bits (e.g. `to_wei(dec!(100_000_000_000), 18)`), and `from_wei` no longer panics above 2^96 wei or with more than 28 decimals.
+
+## [v0.3.1] - 2026-11-13
+
+### Changed
+
+- Updated dependencies and released hypecli 0.1.8 against SDK 0.3.1.
+- HTTP, WebSocket, and HyperEVM integrations can be selected through Cargo features.
+- Deprecated unavailable info endpoints.
+
+### Fixed
+
+- Trezor EIP-712 signing uses the published client without a Git patch, with checked value encoding and signature verification.
+- WebSocket reconnect tasks stop when their last owner is dropped.
+- Parse default account abstraction mode and non-funding ledger updates.
 
 ## [v0.3.0] - 2026-10-12
 

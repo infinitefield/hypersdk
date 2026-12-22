@@ -3,7 +3,9 @@
 //! These structs define the EIP-712 types used for signing various actions
 //! on the Hyperliquid exchange. Each struct corresponds to a specific action type.
 
-use alloy::sol;
+use alloy::{primitives::B256, sol};
+
+use crate::hypercore::Chain;
 
 sol! {
     #[derive(serde::Serialize)]
@@ -131,7 +133,9 @@ sol! {
         uint64 nonce;
     }
 
-    struct Withdraw3 {
+    // The EIP-712 type is `HyperliquidTransaction:Withdraw`, not `Withdraw3`
+    // (the action's `type` tag).
+    struct Withdraw {
         string hyperliquidChain;
         string destination;
         string amount;
@@ -152,54 +156,27 @@ sol! {
         bool isUndelegate;
         uint64 nonce;
     }
+
+    struct CDeposit {
+        string hyperliquidChain;
+        uint64 wei;
+        uint64 nonce;
+    }
+
+    struct CWithdraw {
+        string hyperliquidChain;
+        uint64 wei;
+        uint64 nonce;
+    }
 }
 
-/// Multisig-specific EIP-712 struct definitions.
-///
-/// These structs include additional fields for multisig operations,
-/// including the multisig user address and outer signer address.
-pub mod multisig {
-    use alloy::sol;
-
-    sol! {
-        struct UsdSend {
-            string hyperliquidChain;
-            address payloadMultiSigUser;
-            address outerSigner;
-            string destination;
-            string amount;
-            uint64 time;
-        }
-
-        struct SpotSend {
-            string hyperliquidChain;
-            address payloadMultiSigUser;
-            address outerSigner;
-            string destination;
-            string token;
-            string amount;
-            uint64 time;
-        }
-
-        struct SendAsset {
-            string hyperliquidChain;
-            address payloadMultiSigUser;
-            address outerSigner;
-            string destination;
-            string sourceDex;
-            string destinationDex;
-            string token;
-            string amount;
-            string fromSubAccount;
-            uint64 nonce;
-        }
-
-        struct ConvertToMultiSigUser {
-            string hyperliquidChain;
-            address payloadMultiSigUser;
-            address outerSigner;
-            string signers;
-            uint64 nonce;
+impl Agent {
+    /// The wrapper an msgpack-signed action's hash is signed in: source `"a"` on mainnet,
+    /// `"b"` elsewhere.
+    pub(crate) fn new(chain: Chain, connection_id: B256) -> Self {
+        Self {
+            source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
+            connectionId: connection_id,
         }
     }
 }

@@ -10,7 +10,7 @@
 //! - Fuzzy matching for better error messages
 //! - Common query arguments and formatting
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{env::home_dir, str::FromStr};
 
 use alloy::{
@@ -21,7 +21,7 @@ use anyhow::Context;
 use clap::ValueEnum;
 use hypersdk::hypercore::PrivateKeySigner;
 use iroh::{
-    Endpoint, SecretKey,
+    Endpoint,
     address_lookup::{dns::DnsAddressLookup, pkarr::PkarrPublisher},
     endpoint::presets::Minimal,
 };
@@ -68,35 +68,10 @@ pub enum OutputFormat {
     Json,
 }
 
-/// Common query arguments for order/fills queries.
-#[derive(clap::Args)]
-pub struct QueryArgs {
-    /// Filter by status (open, filled, canceled, all)
-    #[arg(long, default_value = "all")]
-    pub status: String,
-
-    /// Output format
-    #[arg(long, default_value = "pretty")]
-    pub format: OutputFormat,
-
-    /// Limit number of results
-    #[arg(long, default_value = "100")]
-    pub limit: usize,
-}
-
 /// Get the default keystore directory path (~/.foundry/keystores).
 pub fn keystore_dir() -> anyhow::Result<PathBuf> {
     let home = home_dir().ok_or_else(|| anyhow::anyhow!("Unable to locate home directory"))?;
     Ok(home.join(".foundry").join("keystores"))
-}
-
-/// Generates a random secret key for the gossip node.
-pub fn make_key(_signer: &(impl Signer + ?Sized)) -> SecretKey {
-    // let public_address = signer.address();
-    // let mut address_bytes = [0u8; 32];
-    // address_bytes[0..20].copy_from_slice(&public_address[..]);
-    // SecretKey::from_bytes(&address_bytes)
-    SecretKey::generate()
 }
 
 /// Starts a gossip node for peer-to-peer multi-sig coordination.
@@ -144,6 +119,8 @@ pub async fn start_gossip(
 
 #[cfg(test)]
 mod gossip_tests {
+    use iroh::SecretKey;
+
     use super::*;
 
     #[tokio::test]
@@ -179,29 +156,47 @@ mod gossip_tests {
 /// - Keystore file not found or password incorrect
 /// - No private key or keystore provided
 pub fn find_signer_sync(cmd: &SignerArgs) -> anyhow::Result<PrivateKeySigner> {
-    if let Some(key) = cmd.private_key.as_ref() {
-        Ok(PrivateKeySigner::from_str(key)?)
-    } else if let Some(filename) = cmd.keystore.as_ref() {
-        let home_dir = home_dir().ok_or(anyhow::anyhow!("unable to locate home dir"))?;
-        let keypath = home_dir.join(".foundry").join("keystores").join(filename);
-        anyhow::ensure!(keypath.exists(), "keystore {filename} doesn't exist");
-        let password = cmd
-            .password
-            .clone()
-            .or_else(|| {
-                rpassword::prompt_password(format!(
-                    "{} password: ",
-                    keypath.as_os_str().to_str().unwrap()
-                ))
-                .ok()
-            })
-            .ok_or(anyhow::anyhow!("keystores require a password!"))?;
-        PrivateKeySigner::decrypt_keystore(keypath, password).context("decrypt_keystore")
-    } else {
-        Err(anyhow::anyhow!(
+    local_signer(cmd)?.ok_or_else(|| {
+        anyhow::anyhow!(
             "This operation requires a private key or keystore (Ledger/Trezor not supported)"
-        ))
+        )
+    })
+}
+
+/// Loads the `--private-key` signer, or else the `--keystore` one, if either is given.
+fn local_signer(cmd: &SignerArgs) -> anyhow::Result<Option<PrivateKeySigner>> {
+    if let Some(key) = cmd.private_key.as_ref() {
+        Ok(Some(PrivateKeySigner::from_str(key)?))
+    } else if let Some(filename) = cmd.keystore.first() {
+        let keypath = keystore_path(filename)?;
+        anyhow::ensure!(keypath.exists(), "keystore {filename} doesn't exist");
+        let password = keystore_password(cmd, &keypath)?;
+        PrivateKeySigner::decrypt_keystore(keypath, password)
+            .context("decrypt_keystore")
+            .map(Some)
+    } else {
+        Ok(None)
     }
+}
+
+/// Path of a named keystore in `~/.foundry/keystores`.
+fn keystore_path(filename: &str) -> anyhow::Result<PathBuf> {
+    let home_dir = home_dir().ok_or(anyhow::anyhow!("unable to locate home dir"))?;
+    Ok(home_dir.join(".foundry").join("keystores").join(filename))
+}
+
+/// The `--password` value, or else one read from a prompt.
+fn keystore_password(cmd: &SignerArgs, keypath: &Path) -> anyhow::Result<String> {
+    cmd.password
+        .clone()
+        .or_else(|| {
+            rpassword::prompt_password(format!(
+                "{} password: ",
+                keypath.as_os_str().to_str().unwrap()
+            ))
+            .ok()
+        })
+        .ok_or(anyhow::anyhow!("keystores require a password!"))
 }
 
 /// Finds and loads a signer from various sources.
@@ -235,50 +230,25 @@ pub async fn find_signer(
     cmd: &SignerArgs,
     filter_by: Option<&[Address]>,
 ) -> anyhow::Result<Box<dyn Signer + Send + Sync + 'static>> {
-    if let Some(key) = cmd.private_key.as_ref() {
-        Ok(Box::new(PrivateKeySigner::from_str(key)?) as Box<_>)
-    } else if let Some(filename) = cmd.keystore.as_ref() {
-        let home_dir = home_dir().ok_or(anyhow::anyhow!("unable to locate home dir"))?;
-        let keypath = home_dir.join(".foundry").join("keystores").join(filename);
-        anyhow::ensure!(keypath.exists(), "keystore {filename} doesn't exist");
-        let password = cmd
-            .password
-            .clone()
-            .or_else(|| {
-                rpassword::prompt_password(format!(
-                    "{} password: ",
-                    keypath.as_os_str().to_str().unwrap()
-                ))
-                .ok()
-            })
-            .ok_or(anyhow::anyhow!("keystores require a password!"))?;
-        Ok(Box::new(
-            PrivateKeySigner::decrypt_keystore(keypath, password).context("decrypt_keystore")?,
-        ) as Box<_>)
-    } else {
-        for i in 0..if cmd.trezor.is_explicit() { 0 } else { 10 } {
-            if let Ok(ledger) =
-                LedgerSigner::new(signers::ledger::HDPath::LedgerLive(i), Some(1)).await
-            {
-                if let Some(filter_by) = filter_by {
-                    if filter_by.contains(&ledger.address()) {
-                        return Ok(Box::new(ledger) as Box<_>);
-                    }
-                } else {
-                    return Ok(Box::new(ledger) as Box<_>);
-                }
-            }
-        }
-        if let Some(trezor) = trezor::find_signers(&cmd.trezor, filter_by, true)?
-            .into_iter()
-            .next()
-        {
-            return Ok(Box::new(trezor));
-        }
-        Err(anyhow::anyhow!(
-            "unable to find matching key in ledger or trezor"
-        ))
+    if let Some(signer) = local_signer(cmd)? {
+        return Ok(Box::new(signer));
     }
+    for i in 0..if cmd.trezor.is_explicit() { 0 } else { 10 } {
+        if let Ok(ledger) = LedgerSigner::new(signers::ledger::HDPath::LedgerLive(i), Some(1)).await
+            && filter_by.is_none_or(|filter_by| filter_by.contains(&ledger.address()))
+        {
+            return Ok(Box::new(ledger));
+        }
+    }
+    if let Some(trezor) = trezor::find_signers(&cmd.trezor, filter_by, true)?
+        .into_iter()
+        .next()
+    {
+        return Ok(Box::new(trezor));
+    }
+    Err(anyhow::anyhow!(
+        "unable to find matching key in ledger or trezor"
+    ))
 }
 
 /// Finds and loads all matching signers from available sources.
@@ -304,28 +274,20 @@ pub async fn find_signers(
         }
     }
 
-    if let Some(filename) = cmd.keystore.as_ref() {
-        let home_dir = home_dir().ok_or(anyhow::anyhow!("unable to locate home dir"))?;
-        let keypath = home_dir.join(".foundry").join("keystores").join(filename);
-        if keypath.exists() {
-            let password = cmd
-                .password
-                .clone()
-                .or_else(|| {
-                    rpassword::prompt_password(format!(
-                        "{} password: ",
-                        keypath.as_os_str().to_str().unwrap()
-                    ))
-                    .ok()
-                })
-                .ok_or(anyhow::anyhow!("keystores require a password!"))?;
-            if let Ok(signer) = PrivateKeySigner::decrypt_keystore(keypath, password)
-                && filter_by.contains(&signer.address())
-                && !found.contains(&signer.address())
-            {
-                found.push(signer.address());
-                signers.push(Box::new(signer));
-            }
+    for filename in &cmd.keystore {
+        let keypath = keystore_path(filename)?;
+        anyhow::ensure!(keypath.exists(), "keystore {filename} doesn't exist");
+        let password = keystore_password(cmd, &keypath)?;
+        let signer = PrivateKeySigner::decrypt_keystore(keypath, password)
+            .with_context(|| format!("decrypt keystore {filename}"))?;
+        if !filter_by.contains(&signer.address()) {
+            eprintln!(
+                "keystore {filename} ({}) is not an authorized signer",
+                signer.address()
+            );
+        } else if !found.contains(&signer.address()) {
+            found.push(signer.address());
+            signers.push(Box::new(signer));
         }
     }
 
@@ -394,25 +356,25 @@ pub enum AssetSpec<'a> {
 /// # Examples
 ///
 /// ```
-/// let spec = parse_asset_spec("BTC").unwrap();
+/// let spec = parse_asset_spec("BTC");
 /// // Returns AssetSpec::Perp("BTC")
 ///
-/// let spec = parse_asset_spec("PURR/USDC").unwrap();
+/// let spec = parse_asset_spec("PURR/USDC");
 /// // Returns AssetSpec::Spot("PURR", "USDC")
 ///
-/// let spec = parse_asset_spec("xyz:BTC").unwrap();
+/// let spec = parse_asset_spec("xyz:BTC");
 /// // Returns AssetSpec::Hip3Perp("xyz", "BTC")
 /// ```
-pub fn parse_asset_spec(asset: &str) -> anyhow::Result<AssetSpec<'_>> {
+pub fn parse_asset_spec(asset: &str) -> AssetSpec<'_> {
     if let Some((base, quote)) = asset.split_once('/') {
         // Spot market: BASE/QUOTE
-        Ok(AssetSpec::Spot(base, quote))
+        AssetSpec::Spot(base, quote)
     } else if let Some((dex, symbol)) = asset.split_once(':') {
         // HIP3 DEX: dex:SYMBOL
-        Ok(AssetSpec::Hip3Perp(dex, symbol))
+        AssetSpec::Hip3Perp(dex, symbol)
     } else {
         // Default: Hyperliquid perp
-        Ok(AssetSpec::Perp(asset))
+        AssetSpec::Perp(asset)
     }
 }
 
@@ -430,31 +392,7 @@ pub fn parse_asset_spec(asset: &str) -> anyhow::Result<AssetSpec<'_>> {
 ///
 /// The asset index for use in API calls.
 pub async fn resolve_asset(client: &HttpClient, asset: &str) -> anyhow::Result<usize> {
-    let spec = parse_asset_spec(asset)?;
-
-    match spec {
-        AssetSpec::Perp(symbol) => {
-            let perps = client.perps().await?;
-            find_perp_index(&perps, symbol)
-        }
-        AssetSpec::Spot(base, quote) => {
-            let spots = client.spot().await?;
-            let pos = find_spot_index(&spots, base, quote)?;
-            Ok(spots[pos].index)
-        }
-        AssetSpec::Hip3Perp(dex_name, symbol) => {
-            // First get the DEX
-            let dexes = client.perp_dexes().await?;
-            let dex = dexes
-                .iter()
-                .find(|d| d.name().eq_ignore_ascii_case(dex_name))
-                .ok_or_else(|| anyhow::anyhow!("HIP3 DEX '{}' not found", dex_name))?;
-
-            // Then get perps from that DEX
-            let perps = client.perps_from(dex.clone()).await?;
-            find_perp_index_with_dex(&perps, symbol, Some(dex_name))
-        }
-    }
+    Ok(resolve_market(client, asset).await?.index)
 }
 
 /// Resolved market metadata for order placement.
@@ -466,12 +404,10 @@ pub struct ResolvedMarket {
 
 /// Resolve an asset name to its index, price tick, and size decimals.
 pub async fn resolve_market(client: &HttpClient, asset: &str) -> anyhow::Result<ResolvedMarket> {
-    let spec = parse_asset_spec(asset)?;
-
-    match spec {
+    match parse_asset_spec(asset) {
         AssetSpec::Perp(symbol) => {
             let perps = client.perps().await?;
-            let idx = find_perp_index(&perps, symbol)?;
+            let idx = find_perp_index(&perps, symbol, str::eq_ignore_ascii_case)?;
             Ok(ResolvedMarket {
                 index: idx,
                 tick: perps[idx].table,
@@ -488,13 +424,8 @@ pub async fn resolve_market(client: &HttpClient, asset: &str) -> anyhow::Result<
             })
         }
         AssetSpec::Hip3Perp(dex_name, symbol) => {
-            let dexs = client.perp_dexes().await?;
-            let dex = dexs
-                .iter()
-                .find(|d| d.name().eq_ignore_ascii_case(dex_name))
-                .ok_or_else(|| anyhow::anyhow!("HIP3 DEX '{}' not found", dex_name))?;
-            let perps = client.perps_from(dex.clone()).await?;
-            let idx = find_perp_index_with_dex(&perps, symbol, Some(dex_name))?;
+            let perps = perps_on_dex(client, dex_name).await?;
+            let idx = find_perp_index(&perps, symbol, perp_name_matches)?;
             Ok(ResolvedMarket {
                 index: idx,
                 tick: perps[idx].table,
@@ -504,13 +435,24 @@ pub async fn resolve_market(client: &HttpClient, asset: &str) -> anyhow::Result<
     }
 }
 
-/// Find a perpetual market index by symbol with fuzzy matching suggestions.
-fn find_perp_index(perps: &[PerpMarket], symbol: &str) -> anyhow::Result<usize> {
-    // First try exact match
-    if let Some(index) = perps
+/// Lists the perps of a HIP-3 DEX, looked up by name.
+async fn perps_on_dex(client: &HttpClient, dex_name: &str) -> anyhow::Result<Vec<PerpMarket>> {
+    let dexes = client.perp_dexes().await?;
+    let dex = dexes
         .iter()
-        .position(|p| p.name.eq_ignore_ascii_case(symbol))
-    {
+        .find(|d| d.name().eq_ignore_ascii_case(dex_name))
+        .ok_or_else(|| anyhow::anyhow!("HIP3 DEX '{}' not found", dex_name))?;
+    client.perps_from(dex.clone()).await
+}
+
+/// Find a perpetual market index by symbol with fuzzy matching suggestions.
+fn find_perp_index(
+    perps: &[PerpMarket],
+    symbol: &str,
+    matches: impl Fn(&str, &str) -> bool,
+) -> anyhow::Result<usize> {
+    // First try exact match
+    if let Some(index) = perps.iter().position(|p| matches(&p.name, symbol)) {
         return Ok(index);
     }
 
@@ -519,50 +461,6 @@ fn find_perp_index(perps: &[PerpMarket], symbol: &str) -> anyhow::Result<usize> 
         .iter()
         .map(|p| {
             // For HIP3 format "dex:symbol", use just the symbol part
-            if let Some((_dex, sym)) = p.name.split_once(':') {
-                sym
-            } else {
-                &p.name
-            }
-        })
-        .collect();
-
-    // Find similar symbols
-    let similar = find_similar_symbols(&candidates, symbol, 3);
-
-    if similar.is_empty() {
-        Err(anyhow::anyhow!(
-            "Perpetual market '{}' not found. Use 'hypecli perps' to list available markets.",
-            symbol
-        ))
-    } else {
-        let suggestions = similar.join(", ");
-        Err(anyhow::anyhow!(
-            "Perpetual market '{}' not found. Did you mean: {}?",
-            symbol,
-            suggestions
-        ))
-    }
-}
-
-/// Find a perpetual market index for HIP3 perps with fuzzy matching.
-fn find_perp_index_with_dex(
-    perps: &[PerpMarket],
-    symbol: &str,
-    _dex_name: Option<&str>,
-) -> anyhow::Result<usize> {
-    // First try exact match
-    if let Some(index) = perps
-        .iter()
-        .position(|p| perp_name_matches(&p.name, symbol))
-    {
-        return Ok(index);
-    }
-
-    // Extract all candidate symbols for fuzzy matching
-    let candidates: Vec<&str> = perps
-        .iter()
-        .map(|p| {
             if let Some((_dex, sym)) = p.name.split_once(':') {
                 sym
             } else {
@@ -673,9 +571,7 @@ pub async fn resolve_asset_for_subscription(
     client: &HttpClient,
     asset: &str,
 ) -> anyhow::Result<ResolvedAsset> {
-    let spec = parse_asset_spec(asset)?;
-
-    match spec {
+    match parse_asset_spec(asset) {
         AssetSpec::Perp(symbol) => {
             // Verify the perp exists
             let perps = client.perps().await?;
@@ -714,15 +610,8 @@ pub async fn resolve_asset_for_subscription(
             })
         }
         AssetSpec::Hip3Perp(dex_name, symbol) => {
-            // First get the DEX
-            let dexes = client.perp_dexes().await?;
-            let dex = dexes
-                .iter()
-                .find(|d| d.name().eq_ignore_ascii_case(dex_name))
-                .ok_or_else(|| anyhow::anyhow!("HIP3 DEX '{}' not found", dex_name))?;
-
-            // Then verify the perp exists on that DEX
-            let perps = client.perps_from(dex.clone()).await?;
+            // Verify the perp exists on that DEX
+            let perps = perps_on_dex(client, dex_name).await?;
             let perp = perps
                 .iter()
                 .find(|p| perp_name_matches(&p.name, symbol))

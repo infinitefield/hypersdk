@@ -80,23 +80,27 @@ impl SendCmd {
         let tokens = client.spot_tokens().await?;
         let token = resolve_token(&tokens, &self.token)?;
 
-        self.signer
+        let submitted = self
+            .signer
             .execute_default(client, |account, nonce| {
                 let send = self.build_transfer(account, token.clone(), nonce);
-                println!(
+                self.signer.log(format_args!(
                     "Sending {} {} from {} to {}",
                     self.amount, token.name, self.from, self.to
-                );
-                println!("  From: {}", account);
-                println!("  To:   {}", send.destination);
+                ));
+                self.signer.log(format_args!("  From: {}", account));
+                self.signer
+                    .log(format_args!("  To:   {}", send.destination));
                 if let Some(ref sub) = self.from_subaccount {
-                    println!("  Subaccount: {}", sub);
+                    self.signer.log(format_args!("  Subaccount: {}", sub));
                 }
                 Action::from(send.into_action(self.chain))
             })
             .await?;
 
-        println!("Success!");
+        if submitted {
+            println!("Success!");
+        }
 
         Ok(())
     }

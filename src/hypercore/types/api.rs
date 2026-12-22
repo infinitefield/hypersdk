@@ -8,18 +8,19 @@ use alloy::{
     dyn_abi::TypedData,
     primitives::{Address, B256, Bytes},
     signers::{Signer, SignerSync, k256::ecdsa::RecoveryId},
+    sol_types::SolStruct,
 };
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_with::serde_as;
 
 use super::{deploy, solidity};
 use crate::hypercore::{
     ApiError, Chain,
     types::{
-        BatchCancel, BatchCancelCloid, BatchModify, BatchOrder, CORE_MAINNET_EIP712_DOMAIN,
-        OidOrCloid, OrderRequest, OrderResponseStatus, ScheduleCancel, Signature,
+        AgentSendAsset, BatchCancel, BatchCancelCloid, BatchModify, BatchOrder,
+        CORE_MAINNET_EIP712_DOMAIN, OidOrCloid, OrderRequest, OrderResponseStatus, ScheduleCancel,
+        SendAsset, Signature, SpotSend, UsdSend,
     },
     utils::{self, get_typed_data},
 };
@@ -118,7 +119,7 @@ pub enum Action {
         /// The target abstraction mode. Serialized as a short code (`"i"`, `"u"`, `"p"`).
         #[serde(
             serialize_with = "serialize_abstraction_agent",
-            deserialize_with = "deserialize_abstraction_agent"
+            deserialize_with = "deserialize_abstraction"
         )]
         abstraction: AbstractionMode,
     },
@@ -148,20 +149,21 @@ pub enum Action {
     /// Transfer between spot and perp balances.
     #[from(skip)]
     UsdClassTransfer(UsdClassTransferAction),
-    /// Stake native token (HYPE).
+    /// Stake native token (HYPE) via user-signed EIP-712 (`cDeposit`).
     #[from(skip)]
     #[serde(rename = "cDeposit")]
-    CDeposit {
-        /// Amount in wei (native token).
+    CDeposit(CDepositAction),
+    /// Stake native token (HYPE) via agent-signed L1 action (`cDeposit2`).
+    #[from(skip)]
+    #[serde(rename = "cDeposit2")]
+    CDeposit2 {
+        /// Amount in staking wei (1 HYPE = 10^8 wei).
         wei: u64,
     },
-    /// Unstake native token (HYPE). 7-day queue.
+    /// Unstake native token (HYPE) via user-signed EIP-712 (`cWithdraw`). 7-day queue.
     #[from(skip)]
     #[serde(rename = "cWithdraw")]
-    CWithdraw {
-        /// Amount in wei (native token).
-        wei: u64,
-    },
+    CWithdraw(CWithdrawAction),
     /// Delegate or undelegate staked tokens to a validator.
     #[from(skip)]
     TokenDelegate(TokenDelegateAction),
@@ -172,8 +174,10 @@ pub enum Action {
         weight: u32,
         /// Account the reserved capacity is credited to. `None` credits the signer.
         #[serde(
+            default,
             skip_serializing_if = "Option::is_none",
-            serialize_with = "crate::hypercore::utils::serialize_option_address_as_hex"
+            serialize_with = "crate::hypercore::utils::serialize_option_address_as_hex",
+            deserialize_with = "crate::hypercore::utils::deserialize_option_address_from_hex"
         )]
         destination: Option<Address>,
     },
@@ -200,6 +204,9 @@ pub enum Action {
     /// Validator vote on the risk-free rate for an aligned quote asset.
     #[from(skip)]
     ValidatorL1Stream(ValidatorL1Stream),
+    /// Validator vote to delist a perp.
+    #[from(skip)]
+    ValidatorL1Vote(ValidatorL1Vote),
     /// HIP-1/HIP-2 spot token deployment, and HIP-4 outcome deployment.
     #[from(skip)]
     SpotDeploy(deploy::SpotDeployAction),
@@ -345,8 +352,7 @@ impl Action {
             | Action::TwapOrder { .. }
             | Action::TwapCancel { .. }
             | Action::TrailingStop(_)
-            | Action::CDeposit { .. }
-            | Action::CWithdraw { .. }
+            | Action::CDeposit2 { .. }
             | Action::ReserveRequestWeight { .. }
             | Action::Hip3LiquidatorTransfer(_)
             | Action::UserOutcome(_)
@@ -354,6 +360,7 @@ impl Action {
             | Action::ClaimRewards
             | Action::AuthorizeAqav2Role(_)
             | Action::ValidatorL1Stream(_)
+            | Action::ValidatorL1Vote(_)
             | Action::SpotDeploy(_)
             | Action::PerpDeploy(_)
             | Action::OutcomeDeploy(_)
@@ -361,43 +368,41 @@ impl Action {
             | Action::MultiSig(_) => return None,
 
             // Actions signed as EIP-712 typed data.
-            Action::UsdSend(inner) => get_typed_data::<solidity::UsdSend>(inner, chain, None),
-            Action::SendAsset(inner) => get_typed_data::<solidity::SendAsset>(inner, chain, None),
+            Action::UsdSend(inner) => get_typed_data::<solidity::UsdSend>(inner, chain),
+            Action::SendAsset(inner) => get_typed_data::<solidity::SendAsset>(inner, chain),
             Action::SendToEvmWithData(inner) => {
-                get_typed_data::<solidity::SendToEvmWithData>(inner, chain, None)
+                get_typed_data::<solidity::SendToEvmWithData>(inner, chain)
             }
-            Action::SpotSend(inner) => get_typed_data::<solidity::SpotSend>(inner, chain, None),
-            Action::ApproveAgent(inner) => {
-                get_typed_data::<solidity::ApproveAgent>(inner, chain, None)
-            }
+            Action::SpotSend(inner) => get_typed_data::<solidity::SpotSend>(inner, chain),
+            Action::ApproveAgent(inner) => get_typed_data::<solidity::ApproveAgent>(inner, chain),
             Action::ApproveBuilderFee(inner) => {
-                get_typed_data::<solidity::ApproveBuilderFee>(inner, chain, None)
+                get_typed_data::<solidity::ApproveBuilderFee>(inner, chain)
             }
             Action::ConvertToMultiSigUser(inner) => {
-                get_typed_data::<solidity::ConvertToMultiSigUser>(inner, chain, None)
+                get_typed_data::<solidity::ConvertToMultiSigUser>(inner, chain)
             }
             Action::UserDexAbstraction(inner) => {
-                get_typed_data::<solidity::UserDexAbstraction>(inner, chain, None)
+                get_typed_data::<solidity::UserDexAbstraction>(inner, chain)
             }
             Action::UserSetAbstraction(inner) => {
-                get_typed_data::<solidity::UserSetAbstraction>(inner, chain, None)
+                get_typed_data::<solidity::UserSetAbstraction>(inner, chain)
             }
             Action::UserPortfolioMargin(inner) => {
-                get_typed_data::<solidity::UserPortfolioMargin>(inner, chain, None)
+                get_typed_data::<solidity::UserPortfolioMargin>(inner, chain)
             }
             Action::LinkStakingUser(inner) => {
-                get_typed_data::<solidity::LinkStakingUser>(inner, chain, None)
+                get_typed_data::<solidity::LinkStakingUser>(inner, chain)
             }
             Action::StakingLinkDisableTradingUser(inner) => {
-                get_typed_data::<solidity::StakingLinkDisableTradingUser>(inner, chain, None)
+                get_typed_data::<solidity::StakingLinkDisableTradingUser>(inner, chain)
             }
-            Action::Withdraw3(inner) => get_typed_data::<solidity::Withdraw3>(inner, chain, None),
+            Action::Withdraw3(inner) => get_typed_data::<solidity::Withdraw>(inner, chain),
             Action::UsdClassTransfer(inner) => {
-                get_typed_data::<solidity::UsdClassTransfer>(inner, chain, None)
+                get_typed_data::<solidity::UsdClassTransfer>(inner, chain)
             }
-            Action::TokenDelegate(inner) => {
-                get_typed_data::<solidity::TokenDelegate>(inner, chain, None)
-            }
+            Action::CDeposit(inner) => get_typed_data::<solidity::CDeposit>(inner, chain),
+            Action::CWithdraw(inner) => get_typed_data::<solidity::CWithdraw>(inner, chain),
+            Action::TokenDelegate(inner) => get_typed_data::<solidity::TokenDelegate>(inner, chain),
         };
         Some(typed_data)
     }
@@ -429,7 +434,7 @@ impl Action {
             };
 
             Ok(Some(get_typed_data::<solidity::SendMultiSig>(
-                &envelope, chain, None,
+                &envelope, chain,
             )))
         } else {
             Ok(self.user_signed_typed_data(chain))
@@ -447,10 +452,7 @@ impl Action {
         let connection_id = self
             .hash(nonce, maybe_vault_address, expires_after)
             .map_err(|e| anyhow::anyhow!("Failed to hash action: {}", e))?;
-        Ok(solidity::Agent {
-            source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
-            connectionId: connection_id,
-        })
+        Ok(solidity::Agent::new(chain, connection_id))
     }
 
     /// Add multisig fields to any user-signed action's EIP-712 schema.
@@ -508,6 +510,8 @@ pub enum OkResponse {
     CreateSubAccount(Address),
     /// Address of the vault just created. `data` is the bare address.
     CreateVault(Address),
+    /// Reply to a `validatorL1Vote`.
+    ValidatorVote(bool),
     // should be ok?
     Default,
 }
@@ -539,7 +543,7 @@ pub enum TwapCancelStatus {
 impl Response {
     pub fn into_default(self) -> anyhow::Result<()> {
         match self {
-            Response::Ok(OkResponse::Default) => Ok(()),
+            Response::Ok(OkResponse::Default | OkResponse::ValidatorVote(_)) => Ok(()),
             Response::Err(err) => Err(ApiError(err).into()),
             other => Err(ApiError(format!("unexpected response: {other:?}")).into()),
         }
@@ -634,15 +638,9 @@ impl Action {
 
         match self.signing_typed_data(nonce, maybe_vault_address, expires_after, chain)? {
             Some(typed_data) => Ok(typed_data.eip712_signing_hash()?),
-            None => {
-                let connection_id = self
-                    .hash(nonce, maybe_vault_address, expires_after)
-                    .map_err(|e| anyhow::anyhow!("Failed to hash action: {}", e))?;
-                Ok(crate::hypercore::signing::agent_signing_hash(
-                    chain,
-                    connection_id,
-                ))
-            }
+            None => Ok(self
+                .agent(nonce, maybe_vault_address, expires_after, chain)?
+                .eip712_signing_hash(&CORE_MAINNET_EIP712_DOMAIN)),
         }
     }
 
@@ -681,17 +679,20 @@ impl Action {
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use hypersdk::hypercore::types::raw::UsdSendAction;
+/// ```
+/// use hypersdk::hypercore::{ARBITRUM_MAINNET_CHAIN_ID, Chain, types::api::UsdSendAction};
 /// use rust_decimal::dec;
 ///
+/// # fn main() -> anyhow::Result<()> {
 /// let send = UsdSendAction {
-///     signature_chain_id: ARBITRUM_MAINNET_CHAIN_ID,
+///     signature_chain_id: ARBITRUM_MAINNET_CHAIN_ID.to_owned(),
 ///     hyperliquid_chain: Chain::Mainnet,
-///     destination: "0x1234...".parse()?,
+///     destination: "0x0000000000000000000000000000000000000001".parse()?,
 ///     amount: dec!(100), // 100 USDC
 ///     time: chrono::Utc::now().timestamp_millis() as u64,
 /// };
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#core-usdc-transfer>
@@ -706,8 +707,8 @@ pub struct UsdSendAction {
     pub hyperliquid_chain: Chain,
     /// The destination address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     /// The amount.
@@ -727,24 +728,27 @@ pub struct UsdSendAction {
 /// - `signature_chain_id`: The chain ID for signature verification (use [`crate::hypercore::ARBITRUM_MAINNET_CHAIN_ID`] or [`crate::hypercore::ARBITRUM_TESTNET_CHAIN_ID`])
 /// - `hyperliquid_chain`: Whether this is mainnet or testnet
 /// - `destination`: The recipient's address
-/// - `token`: The spot token to send (wrapped in `SendToken`)
+/// - `token`: The spot token to send, as `NAME:TOKEN_ID` (the `Display` form of `SendToken`)
 /// - `amount`: Amount to send (in token's native units)
 /// - `time`: Timestamp in milliseconds (should match the nonce)
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use hypersdk::hypercore::types::raw::{SpotSendAction, SendToken};
+/// ```
+/// use hypersdk::hypercore::{ARBITRUM_MAINNET_CHAIN_ID, Chain, types::api::SpotSendAction};
 /// use rust_decimal::dec;
 ///
+/// # fn main() -> anyhow::Result<()> {
 /// let send = SpotSendAction {
-///     signature_chain_id: ARBITRUM_MAINNET_CHAIN_ID,
+///     signature_chain_id: ARBITRUM_MAINNET_CHAIN_ID.to_owned(),
 ///     hyperliquid_chain: Chain::Mainnet,
-///     destination: "0x1234...".parse()?,
-///     token: SendToken(purr_token),
+///     destination: "0x0000000000000000000000000000000000000001".parse()?,
+///     token: "PURR:0xc4bf3f870c0e9465323c0b6ed28096c2".to_owned(),
 ///     amount: dec!(1000),
 ///     time: chrono::Utc::now().timestamp_millis() as u64,
 /// };
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#core-spot-transfer>
@@ -759,8 +763,8 @@ pub struct SpotSendAction {
     pub hyperliquid_chain: Chain,
     /// The destination address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     /// Token
@@ -786,8 +790,8 @@ pub struct SendAssetAction {
     pub hyperliquid_chain: Chain,
     /// The destination address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     /// Source DEX, can be empty
@@ -818,8 +822,8 @@ pub struct SendAssetAction {
 pub struct AgentSendAssetAction {
     /// The destination address (must equal the source address).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     /// Source DEX, empty string for the default USDC perp DEX or "spot" for spot.
@@ -837,6 +841,162 @@ pub struct AgentSendAssetAction {
     pub nonce: u64,
 }
 
+impl UsdSend {
+    /// Converts this into a signable `UsdSendAction`.
+    ///
+    /// The signature chain ID is taken from `chain` (see [`Chain::arbitrum_id`]).
+    ///
+    /// # Parameters
+    ///
+    /// - `chain`: Whether this is mainnet or testnet
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use hypersdk::hypercore::{Chain, types::UsdSend};
+    /// use rust_decimal::dec;
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// let send = UsdSend {
+    ///     destination: "0x0000000000000000000000000000000000000001".parse()?,
+    ///     amount: dec!(100),
+    ///     time: chrono::Utc::now().timestamp_millis() as u64,
+    /// };
+    ///
+    /// let action = send.into_action(Chain::Mainnet);
+    /// assert_eq!(action.signature_chain_id, "0xa4b1");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn into_action(self, chain: Chain) -> UsdSendAction {
+        UsdSendAction {
+            signature_chain_id: chain.arbitrum_id().to_owned(),
+            hyperliquid_chain: chain,
+            destination: self.destination,
+            amount: self.amount,
+            time: self.time,
+        }
+    }
+}
+
+impl SpotSend {
+    /// Converts this into a signable `SpotSendAction`.
+    ///
+    /// The signature chain ID is taken from `chain` (see [`Chain::arbitrum_id`]).
+    ///
+    /// # Parameters
+    ///
+    /// - `chain`: Whether this is mainnet or testnet
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use hypersdk::hypercore::{Chain, SpotToken, types::{SendToken, SpotSend}};
+    /// use rust_decimal::dec;
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// # let purr_token = SpotToken {
+    /// #     name: "PURR".into(), index: 1, token_id: Default::default(),
+    /// #     evm_contract: None, cross_chain_address: None,
+    /// #     sz_decimals: 0, wei_decimals: 5, evm_extra_decimals: 13,
+    /// # };
+    /// let send = SpotSend {
+    ///     destination: "0x0000000000000000000000000000000000000001".parse()?,
+    ///     token: SendToken(purr_token),
+    ///     amount: dec!(1000),
+    ///     time: chrono::Utc::now().timestamp_millis() as u64,
+    /// };
+    ///
+    /// let action = send.into_action(Chain::Mainnet);
+    /// assert_eq!(action.signature_chain_id, "0xa4b1");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn into_action(self, chain: Chain) -> SpotSendAction {
+        SpotSendAction {
+            signature_chain_id: chain.arbitrum_id().to_owned(),
+            hyperliquid_chain: chain,
+            destination: self.destination,
+            token: self.token.to_string(),
+            amount: self.amount,
+            time: self.time,
+        }
+    }
+}
+
+impl SendAsset {
+    /// Converts this into a signable `SendAssetAction`.
+    ///
+    /// The signature chain ID is taken from `chain` (see [`Chain::arbitrum_id`]).
+    ///
+    /// # Parameters
+    ///
+    /// - `chain`: Whether this is mainnet or testnet
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use hypersdk::hypercore::{
+    ///     Chain, SpotToken,
+    ///     types::{AssetTarget, SendAsset, SendToken},
+    /// };
+    /// use rust_decimal::dec;
+    ///
+    /// # fn main() -> anyhow::Result<()> {
+    /// # let token = SpotToken {
+    /// #     name: "PURR".into(), index: 1, token_id: Default::default(),
+    /// #     evm_contract: None, cross_chain_address: None,
+    /// #     sz_decimals: 0, wei_decimals: 5, evm_extra_decimals: 13,
+    /// # };
+    /// let send = SendAsset {
+    ///     destination: "0x0000000000000000000000000000000000000001".parse()?,
+    ///     source_dex: AssetTarget::Perp,
+    ///     destination_dex: AssetTarget::Spot,
+    ///     token: SendToken(token),
+    ///     amount: dec!(500),
+    ///     from_sub_account: String::new(),
+    ///     nonce: 12345,
+    /// };
+    ///
+    /// let action = send.into_action(Chain::Mainnet);
+    /// assert_eq!(action.signature_chain_id, "0xa4b1");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn into_action(self, chain: Chain) -> SendAssetAction {
+        SendAssetAction {
+            signature_chain_id: chain.arbitrum_id().to_owned(),
+            hyperliquid_chain: chain,
+            destination: self.destination,
+            source_dex: self.source_dex.to_string(),
+            destination_dex: self.destination_dex.to_string(),
+            token: self.token.to_string(),
+            amount: self.amount,
+            from_sub_account: self.from_sub_account,
+            nonce: self.nonce,
+        }
+    }
+}
+
+impl AgentSendAsset {
+    /// Converts this into a signable [`AgentSendAssetAction`].
+    #[must_use]
+    pub fn into_action(self) -> AgentSendAssetAction {
+        AgentSendAssetAction {
+            destination: self.destination,
+            source_dex: self.source_dex.to_string(),
+            destination_dex: self.destination_dex.to_string(),
+            token: self.token.to_string(),
+            amount: self.amount,
+            from_sub_account: self.from_sub_account,
+            nonce: self.nonce,
+        }
+    }
+}
+
 /// Approve agent
 ///
 /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#approve-an-api-wallet>
@@ -851,15 +1011,19 @@ pub struct ApproveAgent {
     pub hyperliquid_chain: Chain,
     /// The agent address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub agent_address: Address,
     /// Agent name.
     ///
     /// An account can have 1 unnamed approved wallet,
     /// up to 3 named ones, and 2 named agents per subaccount.
-    #[serde(serialize_with = "utils::serialize_agent_name")]
+    #[serde(
+        default,
+        serialize_with = "utils::serialize_agent_name",
+        deserialize_with = "utils::deserialize_agent_name"
+    )]
     pub agent_name: Option<String>,
     /// Request nonce
     pub nonce: u64,
@@ -912,11 +1076,39 @@ pub struct ConvertToMultiSigUser {
     /// The chain this action is being executed on.
     pub hyperliquid_chain: Chain,
     /// Signers configuration (authorized users and threshold) as JSON string
-    #[serde(serialize_with = "crate::hypercore::utils::serialize_signers_as_json")]
-    #[serde(deserialize_with = "crate::hypercore::utils::deserialize_signers_as_json")]
+    #[serde(serialize_with = "serialize_signers_as_json")]
+    #[serde(deserialize_with = "deserialize_signers_as_json")]
     pub signers: SignersConfig,
     /// Request nonce
     pub nonce: u64,
+}
+
+/// Serializes SignersConfig as a JSON string, or "null" if authorized_users is empty.
+///
+/// When converting a multisig user back to a normal user, the signers field should be "null".
+fn serialize_signers_as_json<S>(value: &SignersConfig, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    if value.authorized_users.is_empty() {
+        serializer.serialize_str("null")
+    } else {
+        let json = serde_json::to_string(value).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(&json)
+    }
+}
+
+fn deserialize_signers_as_json<'de, D>(deserializer: D) -> Result<SignersConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = String::deserialize(deserializer)?;
+    if s == "null" {
+        Ok(Default::default())
+    } else {
+        let data = serde_json::from_str(&s).map_err(serde::de::Error::custom)?;
+        Ok(data)
+    }
 }
 
 /// Request to update isolated margin for a position.
@@ -958,8 +1150,8 @@ pub struct UpdateLeverage {
 pub struct VaultTransfer {
     /// The vault address to deposit into or withdraw from.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub vault_address: Address,
     /// `true` for deposit, `false` for withdrawal.
@@ -1037,14 +1229,18 @@ impl AbstractionMode {
     }
 }
 
-fn serialize_abstraction_api<S>(mode: &AbstractionMode, serializer: S) -> Result<S::Ok, S::Error>
+pub(super) fn serialize_abstraction_api<S>(
+    mode: &AbstractionMode,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
     serializer.serialize_str(mode.api_str())
 }
 
-fn deserialize_abstraction_api<'de, D>(deserializer: D) -> Result<AbstractionMode, D::Error>
+/// Accepts both the API string and the short agent code.
+pub(super) fn deserialize_abstraction<'de, D>(deserializer: D) -> Result<AbstractionMode, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -1059,21 +1255,12 @@ where
     serializer.serialize_str(mode.agent_code())
 }
 
-fn deserialize_abstraction_agent<'de, D>(deserializer: D) -> Result<AbstractionMode, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let s = String::deserialize(deserializer)?;
-    AbstractionMode::from_api_str(&s).map_err(serde::de::Error::custom)
-}
-
 /// Gossip priority bid action.
 ///
 /// Bids on a Dutch auction slot for read-priority gossip data. Lower slotId = higher
 /// priority. Fees are deducted from the spot HYPE balance and burned.
 ///
 /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees>
-#[serde_as]
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct GossipPriorityBid {
@@ -1105,8 +1292,8 @@ pub struct UserDexAbstractionAction {
     pub hyperliquid_chain: Chain,
     /// The user address to enable/disable DEX abstraction for (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub user: Address,
     /// `true` to enable, `false` to disable DEX abstraction.
@@ -1131,14 +1318,14 @@ pub struct UserSetAbstractionAction {
     pub hyperliquid_chain: Chain,
     /// The user address to set the abstraction mode for (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub user: Address,
     /// The abstraction mode (e.g., Standard, UnifiedAccount, PortfolioMargin).
     #[serde(
         serialize_with = "serialize_abstraction_api",
-        deserialize_with = "deserialize_abstraction_api"
+        deserialize_with = "deserialize_abstraction"
     )]
     pub abstraction: AbstractionMode,
     /// Request nonce (timestamp in ms).
@@ -1201,10 +1388,11 @@ impl MultiSigPayload {
         ) {
             Ok(data.eip712_signing_hash()?)
         } else {
-            Ok(crate::hypercore::signing::agent_signing_hash(
+            let agent = solidity::Agent::new(
                 chain,
                 self.connection_id(nonce, vault_address, expires_after)?,
-            ))
+            );
+            Ok(agent.eip712_signing_hash(&CORE_MAINNET_EIP712_DOMAIN))
         }
     }
 
@@ -1234,10 +1422,10 @@ impl MultiSigPayload {
         ) {
             Ok(signer.sign_dynamic_typed_data_sync(&data)?.into())
         } else {
-            let agent = solidity::Agent {
-                source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
-                connectionId: self.connection_id(nonce, vault_address, expires_after)?,
-            };
+            let agent = solidity::Agent::new(
+                chain,
+                self.connection_id(nonce, vault_address, expires_after)?,
+            );
             Ok(signer
                 .sign_typed_data_sync(&agent, &CORE_MAINNET_EIP712_DOMAIN)?
                 .into())
@@ -1271,12 +1459,13 @@ impl MultiSigPayload {
         ) {
             Ok(signer.sign_dynamic_typed_data(&data).await?.into())
         } else {
-            crate::hypercore::signing::sign_l1_action(
-                signer,
+            let agent = solidity::Agent::new(
                 chain,
                 self.connection_id(nonce, vault_address, expires_after)?,
-            )
-            .await
+            );
+            let typed_data =
+                TypedData::from_struct(&agent, Some(CORE_MAINNET_EIP712_DOMAIN.clone()));
+            Ok(signer.sign_dynamic_typed_data(&typed_data).await?.into())
         }
     }
 
@@ -1412,8 +1601,8 @@ pub struct Withdraw3Action {
     pub signature_chain_id: String,
     pub hyperliquid_chain: Chain,
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub destination: Address,
     #[serde(with = "rust_decimal::serde::str")]
@@ -1434,6 +1623,42 @@ pub struct UsdClassTransferAction {
     pub nonce: u64,
 }
 
+/// Deposit native token (HYPE) from spot into staking (`cDeposit`).
+///
+/// User-signed EIP-712 action (`HyperliquidTransaction:CDeposit`).
+///
+/// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#deposit-into-staking>
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CDepositAction {
+    /// Signature chain ID used for EIP-712 signing.
+    pub signature_chain_id: String,
+    /// Target Hyperliquid network.
+    pub hyperliquid_chain: Chain,
+    /// Amount in staking wei (1 HYPE = 10^8 wei).
+    pub wei: u64,
+    /// Request nonce, matching the outer request.
+    pub nonce: u64,
+}
+
+/// Withdraw native token (HYPE) from staking into spot (`cWithdraw`). 7-day queue.
+///
+/// User-signed EIP-712 action (`HyperliquidTransaction:CWithdraw`).
+///
+/// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint#withdraw-from-staking>
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CWithdrawAction {
+    /// Signature chain ID used for EIP-712 signing.
+    pub signature_chain_id: String,
+    /// Target Hyperliquid network.
+    pub hyperliquid_chain: Chain,
+    /// Amount in staking wei (1 HYPE = 10^8 wei).
+    pub wei: u64,
+    /// Request nonce, matching the outer request.
+    pub nonce: u64,
+}
+
 /// Delegate or undelegate staked tokens to a validator.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -1444,8 +1669,8 @@ pub struct TokenDelegateAction {
     pub hyperliquid_chain: Chain,
     /// Validator address.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub validator: Address,
     /// Amount in wei of native token.
@@ -1553,6 +1778,14 @@ pub struct ValidatorL1Stream {
     pub risk_free_rate: Decimal,
 }
 
+/// Validator vote to delist a perp (`validatorL1Vote`).
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ValidatorL1Vote {
+    /// Coin to delist, e.g. `PNUT`.
+    #[serde(rename = "D")]
+    pub delist: String,
+}
+
 /// Replace a single resting order (`modify`).
 ///
 /// The batch form is [`BatchModify`], which carries the same `always_place` flag.
@@ -1614,8 +1847,8 @@ pub enum BorrowLendOperation {
 pub struct SubAccountModify {
     /// The sub-account to rename.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub sub_account_user: Address,
     /// New display name, 1 to 16 characters.
@@ -1628,8 +1861,8 @@ pub struct SubAccountModify {
 pub struct SubAccountTransfer {
     /// The sub-account on the other side of the transfer.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub sub_account_user: Address,
     /// `true` moves funds into the sub-account, `false` moves them back out.
@@ -1644,8 +1877,8 @@ pub struct SubAccountTransfer {
 pub struct SubAccountSpotTransfer {
     /// The sub-account on the other side of the transfer.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub sub_account_user: Address,
     /// `true` moves funds into the sub-account, `false` moves them back out.
@@ -1677,8 +1910,8 @@ pub struct CreateVault {
 pub struct VaultModify {
     /// The vault to change.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub vault_address: Address,
     /// Whether new deposits are accepted. `None` leaves it unchanged.
@@ -1694,8 +1927,8 @@ pub struct VaultModify {
 pub struct VaultDistribute {
     /// The vault distributing.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub vault_address: Address,
     /// Amount in 1e-6 USDC units. `0` closes the vault.
@@ -1798,8 +2031,8 @@ pub struct ValidatorProfile {
     pub commission_bps: u64,
     /// Address authorized to sign consensus messages.
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub signer: Address,
 }
@@ -1822,8 +2055,9 @@ pub struct ValidatorProfileChange {
     pub commission_bps: Option<u64>,
     /// Address authorized to sign consensus messages.
     #[serde(
+        default,
         serialize_with = "crate::hypercore::utils::serialize_option_address_as_hex",
-        default
+        deserialize_with = "crate::hypercore::utils::deserialize_option_address_from_hex"
     )]
     pub signer: Option<Address>,
 }
@@ -1849,8 +2083,8 @@ pub struct LinkStakingUserAction {
     pub hyperliquid_chain: Chain,
     /// The account on the other side of the link (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub user: Address,
     /// `false` proposes the link, `true` accepts it.
@@ -1872,8 +2106,8 @@ pub struct StakingLinkDisableTradingUserAction {
     pub hyperliquid_chain: Chain,
     /// The trading account to unlink (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub trading_user: Address,
     /// Request nonce (timestamp in ms).
@@ -1892,8 +2126,8 @@ pub struct UserPortfolioMarginAction {
     pub hyperliquid_chain: Chain,
     /// The account to change (lowercase hex).
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub user: Address,
     /// `true` enables portfolio margin.
@@ -2318,7 +2552,7 @@ mod tests {
 
         let typed_data = match &action {
             Action::SendToEvmWithData(inner) => {
-                get_typed_data::<solidity::SendToEvmWithData>(inner, Chain::Mainnet, None)
+                get_typed_data::<solidity::SendToEvmWithData>(inner, Chain::Mainnet)
             }
             _ => unreachable!(),
         };
@@ -2894,6 +3128,12 @@ mod tests {
 
         let cases: Vec<(&str, Action)> = vec![
             (
+                "validatorL1Vote",
+                Action::ValidatorL1Vote(ValidatorL1Vote {
+                    delist: "PNUT".into(),
+                }),
+            ),
+            (
                 "modify",
                 Action::Modify(ModifyAction {
                     oid: either::Either::Left(1),
@@ -3041,6 +3281,25 @@ mod tests {
                     nonce,
                 })
             }),
+            ("cDeposit", {
+                let (signature_chain_id, hyperliquid_chain, nonce) = user_signed(base);
+                Action::CDeposit(CDepositAction {
+                    signature_chain_id,
+                    hyperliquid_chain,
+                    wei: 1,
+                    nonce,
+                })
+            }),
+            ("cDeposit2", Action::CDeposit2 { wei: 1 }),
+            ("cWithdraw", {
+                let (signature_chain_id, hyperliquid_chain, nonce) = user_signed(base);
+                Action::CWithdraw(CWithdrawAction {
+                    signature_chain_id,
+                    hyperliquid_chain,
+                    wei: 1,
+                    nonce,
+                })
+            }),
             (
                 "reserveRequestWeight/destination",
                 Action::ReserveRequestWeight {
@@ -3113,6 +3372,8 @@ mod tests {
                 Action::LinkStakingUser(inner) => inner.nonce = nonce,
                 Action::StakingLinkDisableTradingUser(inner) => inner.nonce = nonce,
                 Action::UserPortfolioMargin(inner) => inner.nonce = nonce,
+                Action::CDeposit(inner) => inner.nonce = nonce,
+                Action::CWithdraw(inner) => inner.nonce = nonce,
                 Action::CreateVault(inner) => inner.nonce = nonce,
                 _ => {}
             }

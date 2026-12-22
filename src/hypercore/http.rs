@@ -61,10 +61,11 @@ use crate::hypercore::{
     SpotMarket, SpotToken,
     api::{
         Action, ActionRequest, AddressEncoding, ApproveAgent, ApproveBuilderFee, Aqav2Role,
-        AuthorizeAqav2Role, BorrowLendAction, CSignerAction, CValidatorAction,
-        ConvertToMultiSigUser, CreateVault, FinalizeEvmContract, FinalizeEvmContractInput,
-        GossipPriorityBid, Hip3LiquidatorTransferAction, LinkStakingUserAction, ModifyAction,
-        OkResponse, Response, SendToEvmWithDataAction, SignersConfig, SpotUserAction,
+        AuthorizeAqav2Role, BorrowLendAction, CDepositAction, CSignerAction, CValidatorAction,
+        CWithdrawAction, ConvertToMultiSigUser, CreateVault, FinalizeEvmContract,
+        FinalizeEvmContractInput, GossipPriorityBid, Hip3LiquidatorTransferAction,
+        LinkStakingUserAction, ModifyAction, MultiSigAction, OkResponse, Response,
+        SendToEvmWithDataAction, SignersConfig, SpotUserAction,
         StakingLinkDisableTradingUserAction, SubAccountModify, SubAccountSpotTransfer,
         SubAccountTransfer, ToggleSpotDusting, TokenDelegateAction, TopUpIsolatedOnlyMargin,
         TrailingStop, TwapOrderParams, UpdateIsolatedMargin, UpdateLeverage,
@@ -75,14 +76,18 @@ use crate::hypercore::{
     mainnet_url, testnet_url,
     types::{
         AbstractionMode, ActiveAssetData, AgentSendAsset, BasicOrder, BatchCancel,
-        BatchCancelCloid, BatchModify, BatchOrder, ClearinghouseState, Delegation,
+        BatchCancelCloid, BatchModify, BatchOrder, BorrowLendInterest, BorrowLendReserveState,
+        BorrowLendUserState, ClearinghouseState, Delegation, DelegatorEvent, DelegatorReward,
         DelegatorSummary, DeployAuctionStatus, ExchangeStatus, Fill, FundingRate, InfoRequest,
-        L2Book, LegalCheck, MarginTable, OrderGrouping, OrderRequest, OrderResponseStatus,
-        OrderTypePlacement, OrderUpdate, PerpDexDetails, PerpDexLimits, PerpDexStatus,
-        PreTransferCheck, PredictedFundingVenue, ScheduleCancel, SendAsset, SendToken, SpotSend,
-        SubAccount, TimeInForce, TokenDetails, Trade, TwapSliceFill, UsdSend, UsdcRouting,
-        UserBalance, UserFees, UserFundingEntry, UserRateLimit, UserRole, UserSetAbstractionAction,
-        UserStarState, UserVaultEquity, VaultDetails,
+        L2Book, LeadingVault, LedgerEntry, LegalCheck, MarginTable, OrderGrouping, OrderRequest,
+        OrderResponseStatus, OrderTypePlacement, OrderUpdate, OutcomeTemplate, PerpAnnotation,
+        PerpAssetCtx, PerpConciseAnnotation, PerpDexDetails, PerpDexLimits, PerpDexStatus,
+        PerpMeta, PreTransferCheck, PredictedFundingVenue, Referral, ScheduleCancel, SendAsset,
+        SendToken, SimpleOpenOrder, SpotDeployState, SpotMeta, SpotSend, SubAccount,
+        SubAccountAllDexs, TimeInForce, TokenDetails, Trade, TwapHistory, TwapSliceFill, UsdSend,
+        UsdcRouting, UserBalance, UserFees, UserFundingEntry, UserRateLimit, UserRole,
+        UserSetAbstractionAction, UserStarState, UserVaultEquity, ValidatorL1Vote,
+        ValidatorSummary, VaultDetails, VaultPortfolio, VaultSummary, WebData2, WsSpotAssetCtx,
     },
 };
 
@@ -234,7 +239,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn perps(&self) -> Result<Vec<PerpMarket>> {
         super::perp_markets(self.base_url.clone(), self.http_client.clone(), None).await
     }
@@ -269,7 +273,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn perps_from(&self, dex: Dex) -> Result<Vec<PerpMarket>> {
         super::perp_markets(self.base_url.clone(), self.http_client.clone(), Some(dex)).await
     }
@@ -293,14 +296,12 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn perp_dexes(&self) -> Result<Vec<Dex>> {
         super::perp_dexes(self.base_url.clone(), self.http_client.clone()).await
     }
 
     /// Misspelled alias of [`Self::perp_dexes`].
     #[deprecated(since = "0.2.9", note = "use perp_dexes instead")]
-    #[inline(always)]
     pub async fn perp_dexs(&self) -> Result<Vec<Dex>> {
         self.perp_dexes().await
     }
@@ -322,7 +323,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn spot(&self) -> Result<Vec<SpotMarket>> {
         super::spot_markets(self.base_url.clone(), self.http_client.clone()).await
     }
@@ -344,7 +344,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn spot_tokens(&self) -> Result<Vec<SpotToken>> {
         super::spot_tokens(self.base_url.clone(), self.http_client.clone()).await
     }
@@ -362,7 +361,6 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn outcome_meta(&self) -> Result<OutcomeMeta> {
         super::outcome_meta(self.base_url.clone(), self.http_client.clone()).await
     }
@@ -386,18 +384,14 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    #[inline(always)]
     pub async fn outcomes(&self) -> Result<Vec<super::OutcomeMarket>> {
         super::outcomes(self.base_url.clone(), self.http_client.clone()).await
     }
 
     /// Send an info request to `/info` and deserialize the JSON response.
     ///
-    /// Private helper that encapsulates the repeated HTTP send → check status →
-    /// parse JSON workflow used across all unsigned info endpoint methods.
-    ///
-    /// The `label` parameter is included in error messages for debugging — it should
-    /// identify the calling endpoint (e.g., `"open_orders"`, `"user_balances"`).
+    /// `label` prefixes the error messages and should name the calling endpoint
+    /// (e.g., `"open_orders"`, `"user_balances"`).
     pub(crate) async fn send_info_request<R>(
         &self,
         label: &str,
@@ -406,19 +400,8 @@ impl Client {
     where
         R: for<'de> Deserialize<'de>,
     {
-        let mut api_url = self.base_url.clone();
-        api_url.set_path("/info");
-
-        let res = self.http_client.post(api_url).json(&req).send().await?;
-        let status = res.status();
-        let bytes = res.bytes().await?;
-        let text = String::from_utf8_lossy(&bytes);
-
-        if !status.is_success() {
-            return Err(ApiError(format!("[{label}] HTTP {status} body={text}")).into());
-        }
-
-        serde_json::from_str(&text).with_context(|| format!("[{label}] body={text}"))
+        let request = self.http_client.post(self.url("/info")).json(req);
+        post_json(request, &format!("[{label}] ")).await
     }
 
     /// Returns all open orders for a user.
@@ -777,7 +760,8 @@ impl Client {
     /// Retrieves the multi-signature wallet configuration for a user.
     ///
     /// Returns the list of authorized signers and the signature threshold required
-    /// for executing transactions on behalf of a multisig account.
+    /// for executing transactions on behalf of a multisig account, or `None` when the
+    /// account is not a multisig. The exchange answers `null` for those.
     ///
     /// # Arguments
     ///
@@ -793,7 +777,10 @@ impl Client {
     /// let multisig_addr = "0x1234567890abcdef1234567890abcdef12345678".parse()?;
     ///
     /// // Get multisig configuration
-    /// let config = client.multi_sig_config(multisig_addr).await?;
+    /// let Some(config) = client.multi_sig_config(multisig_addr).await? else {
+    ///     println!("Not a multisig account");
+    ///     return Ok(());
+    /// };
     ///
     /// println!("Multisig requires {} of {} signatures",
     ///     config.threshold,
@@ -806,7 +793,7 @@ impl Client {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn multi_sig_config(&self, user: Address) -> Result<MultiSigConfig> {
+    pub async fn multi_sig_config(&self, user: Address) -> Result<Option<MultiSigConfig>> {
         let req = InfoRequest::UserToMultiSigSigners { user };
         self.send_info_request("multi_sig_config", &req).await
     }
@@ -999,7 +986,10 @@ impl Client {
     /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint#retrieve-a-users-subaccounts>
     pub async fn subaccounts(&self, user: Address) -> Result<Vec<SubAccount>> {
         let req = InfoRequest::SubAccounts { user };
-        self.send_info_request("subaccounts", &req).await
+        // The exchange answers `null`, not `[]`, for a user with no subaccounts.
+        let subaccounts: Option<Vec<SubAccount>> =
+            self.send_info_request("subaccounts", &req).await?;
+        Ok(subaccounts.unwrap_or_default())
     }
 
     /// Place a gossip priority bid (Dutch auction for read priority).
@@ -1024,7 +1014,6 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<Response> {
-        // Debug: print the action JSON to diagnose serialization issues.
         let action = GossipPriorityBid {
             slot_id,
             ip: ip.into(),
@@ -1067,19 +1056,17 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(
-                signer,
-                ScheduleCancel {
-                    time: Some(when.timestamp_millis() as u64),
-                },
-                nonce,
-                vault_address,
-                expires_after,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(
+            signer,
+            ScheduleCancel {
+                time: Some(when.timestamp_millis() as u64),
+            },
+            nonce,
+            vault_address,
+            expires_after,
+        )
+        .await?
+        .into_default()
     }
 
     /// Places a batch of orders.
@@ -1122,21 +1109,7 @@ impl Client {
         let cloids: Vec<_> = batch.orders.iter().map(|req| req.cloid).collect();
 
         let future = self.sign_and_send_sync(signer, batch, nonce, vault_address, expires_after);
-        async move {
-            let resp = future.await.map_err(|err| ActionError {
-                ids: cloids.clone(),
-                err: err.to_string(),
-            })?;
-
-            match resp {
-                Response::Ok(OkResponse::Order { statuses }) => Ok(statuses),
-                Response::Err(err) => Err(ActionError { ids: cloids, err }),
-                _ => Err(ActionError {
-                    ids: cloids,
-                    err: format!("unexpected response type: {resp:?}"),
-                }),
-            }
-        }
+        async move { order_statuses(future.await, cloids, placed) }
     }
 
     /// Place a market buy or sell order for any tradeable market.
@@ -1231,22 +1204,7 @@ impl Client {
         let oids: Vec<_> = batch.cancels.iter().map(|req| req.oid).collect();
 
         let future = self.sign_and_send_sync(signer, batch, nonce, vault_address, expires_after);
-
-        async move {
-            let resp = future.await.map_err(|err| ActionError {
-                ids: oids.clone(),
-                err: err.to_string(),
-            })?;
-
-            match resp {
-                Response::Ok(OkResponse::Cancel { statuses }) => Ok(statuses),
-                Response::Err(err) => Err(ActionError { ids: oids, err }),
-                _ => Err(ActionError {
-                    ids: oids,
-                    err: format!("unexpected response type: {resp:?}"),
-                }),
-            }
-        }
+        async move { order_statuses(future.await, oids, canceled) }
     }
 
     /// Cancel a batch of orders by client-assigned order ID (CLOID).
@@ -1266,22 +1224,7 @@ impl Client {
         let cloids: Vec<_> = batch.cancels.iter().map(|req| req.cloid).collect();
 
         let future = self.sign_and_send_sync(signer, batch, nonce, vault_address, expires_after);
-
-        async move {
-            let resp = future.await.map_err(|err| ActionError {
-                ids: cloids.clone(),
-                err: err.to_string(),
-            })?;
-
-            match resp {
-                Response::Ok(OkResponse::Cancel { statuses }) => Ok(statuses),
-                Response::Err(err) => Err(ActionError { ids: cloids, err }),
-                _ => Err(ActionError {
-                    ids: cloids,
-                    err: format!("unexpected response type: {resp:?}"),
-                }),
-            }
-        }
+        async move { order_statuses(future.await, cloids, canceled) }
     }
 
     /// Modify a batch of existing orders (change price, size, or both).
@@ -1302,22 +1245,7 @@ impl Client {
         let cloids: Vec<_> = batch.modifies.iter().map(|req| req.oid).collect();
 
         let future = self.sign_and_send_sync(signer, batch, nonce, vault_address, expires_after);
-
-        async move {
-            let resp = future.await.map_err(|err| ActionError {
-                ids: cloids.clone(),
-                err: err.to_string(),
-            })?;
-
-            match resp {
-                Response::Ok(OkResponse::Order { statuses }) => Ok(statuses),
-                Response::Err(err) => Err(ActionError { ids: cloids, err }),
-                _ => Err(ActionError {
-                    ids: cloids,
-                    err: format!("unexpected response type: {resp:?}"),
-                }),
-            }
-        }
+        async move { order_statuses(future.await, cloids, placed) }
     }
 
     /// Approve a new agent.
@@ -1369,10 +1297,9 @@ impl Client {
             nonce,
         };
 
-        let resp = self
-            .sign_and_send(signer, approve_agent, nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send(signer, approve_agent, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Approve the maximum fee rate a builder can charge for routed orders.
@@ -1398,10 +1325,9 @@ impl Client {
             nonce,
         };
 
-        let resp = self
-            .sign_and_send(signer, approve_builder_fee, nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send(signer, approve_builder_fee, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Convert account to multi-signature user.
@@ -1460,10 +1386,9 @@ impl Client {
             nonce,
         };
 
-        let resp = self
-            .sign_and_send(signer, convert, nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send(signer, convert, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Helper function to transfer from spot Core balance to HyperEVM.
@@ -1489,7 +1414,7 @@ impl Client {
             .ok_or_else(|| anyhow!("token {token} doesn't have a cross chain address"))?;
 
         self.spot_send(
-            &signer,
+            signer,
             SpotSend {
                 destination,
                 token: SendToken(token),
@@ -1519,25 +1444,13 @@ impl Client {
         amount: Decimal,
         nonce: u64,
     ) -> Result<()> {
-        if token.name != "USDC" {
-            return Err(anyhow!(
-                "only USDC is accepted, tried to transfer {}",
-                token.name
-            ));
-        }
-
-        self.send_asset(
+        self.move_usdc(
             signer,
-            SendAsset {
-                destination: signer.address(),
-                source_dex: AssetTarget::Perp,
-                destination_dex: AssetTarget::Spot,
-                token: SendToken(token),
-                from_sub_account: "".into(),
-                amount,
-                nonce,
-            },
+            token,
+            amount,
             nonce,
+            AssetTarget::Perp,
+            AssetTarget::Spot,
         )
         .await
     }
@@ -1560,6 +1473,27 @@ impl Client {
         amount: Decimal,
         nonce: u64,
     ) -> Result<()> {
+        self.move_usdc(
+            signer,
+            token,
+            amount,
+            nonce,
+            AssetTarget::Spot,
+            AssetTarget::Perp,
+        )
+        .await
+    }
+
+    /// Moves USDC between the signer's own perp and spot balances.
+    async fn move_usdc<S: Signer + SignerSync>(
+        &self,
+        signer: &S,
+        token: SpotToken,
+        amount: Decimal,
+        nonce: u64,
+        source_dex: AssetTarget,
+        destination_dex: AssetTarget,
+    ) -> Result<()> {
         if token.name != "USDC" {
             return Err(anyhow!(
                 "only USDC is accepted, tried to transfer {}",
@@ -1571,8 +1505,8 @@ impl Client {
             signer,
             SendAsset {
                 destination: signer.address(),
-                source_dex: AssetTarget::Spot,
-                destination_dex: AssetTarget::Perp,
+                source_dex,
+                destination_dex,
                 token: SendToken(token),
                 from_sub_account: "".into(),
                 amount,
@@ -1602,10 +1536,9 @@ impl Client {
         send: UsdSend,
         nonce: u64,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(signer, send.into_action(self.chain), nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send_sync(signer, send.into_action(self.chain), nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Deposit or withdraw USDC from a vault.
@@ -1635,10 +1568,9 @@ impl Client {
             is_deposit,
             usd: usd_raw,
         };
-        let resp = self
-            .sign_and_send_sync(signer, action, nonce, None, None)
-            .await?;
-        resp.into_default()
+        self.sign_and_send_sync(signer, action, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Send USDC between spot and DEX/subaccount balances.
@@ -1747,21 +1679,19 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(
-                signer,
-                Action::UpdateLeverage(UpdateLeverage {
-                    asset,
-                    is_cross,
-                    leverage,
-                }),
-                nonce,
-                vault_address,
-                expires_after,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(
+            signer,
+            Action::UpdateLeverage(UpdateLeverage {
+                asset,
+                is_cross,
+                leverage,
+            }),
+            nonce,
+            vault_address,
+            expires_after,
+        )
+        .await?
+        .into_default()
     }
 
     /// Updates isolated margin for a position.
@@ -1777,21 +1707,19 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(
-                signer,
-                Action::UpdateIsolatedMargin(UpdateIsolatedMargin {
-                    asset,
-                    is_buy,
-                    ntli,
-                }),
-                nonce,
-                vault_address,
-                expires_after,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(
+            signer,
+            Action::UpdateIsolatedMargin(UpdateIsolatedMargin {
+                asset,
+                is_buy,
+                ntli,
+            }),
+            nonce,
+            vault_address,
+            expires_after,
+        )
+        .await?
+        .into_default()
     }
 
     /// Toggle the EVM user "big blocks" setting via signed action.
@@ -1813,19 +1741,17 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(
-                signer,
-                Action::EvmUserModify {
-                    using_big_blocks: toggle,
-                },
-                nonce,
-                vault_address,
-                expires_after,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(
+            signer,
+            Action::EvmUserModify {
+                using_big_blocks: toggle,
+            },
+            nonce,
+            vault_address,
+            expires_after,
+        )
+        .await?
+        .into_default()
     }
 
     /// Invalidate a nonce by sending a no-op action.
@@ -1847,11 +1773,9 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let resp = self
-            .sign_and_send_sync(signer, Action::Noop, nonce, vault_address, expires_after)
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(signer, Action::Noop, nonce, vault_address, expires_after)
+            .await?
+            .into_default()
     }
 
     // -----------------------------------------------------------------
@@ -1963,11 +1887,9 @@ impl Client {
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
         let action = Action::AgentSetAbstraction { abstraction: mode };
-        let resp = self
-            .sign_and_send_sync(signer, action, nonce, vault_address, expires_after)
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send_sync(signer, action, nonce, vault_address, expires_after)
+            .await?
+            .into_default()
     }
 
     /// Set abstraction mode via user-signed action (EIP-712 signing).
@@ -2003,17 +1925,15 @@ impl Client {
             nonce,
         };
 
-        let resp = self
-            .sign_and_send(
-                signer,
-                Action::UserSetAbstraction(action),
-                nonce,
-                None,
-                None,
-            )
-            .await?;
-
-        resp.into_default()
+        self.sign_and_send(
+            signer,
+            Action::UserSetAbstraction(action),
+            nonce,
+            None,
+            None,
+        )
+        .await?
+        .into_default()
     }
 
     /// Executes a multisig action on Hyperliquid.
@@ -2097,26 +2017,8 @@ impl Client {
             self.chain,
         );
 
-        let http_client = self.http_client.clone();
-        let mut url = self.base_url.clone();
-        url.set_path("/exchange");
-
-        async move {
-            let req = res?;
-            let res = http_client.post(url).json(&req).send().await?;
-
-            let status = res.status();
-            let bytes = res.bytes().await?;
-            let text = String::from_utf8_lossy(&bytes);
-
-            if !status.is_success() {
-                return Err(ApiError(format!("HTTP {status} body={text}")).into());
-            }
-
-            let parsed = serde_json::from_str(&text).with_context(|| format!("body={text}"))?;
-
-            Ok(parsed)
-        }
+        let request = self.http_client.post(self.url("/exchange"));
+        async move { post_json(request.json(&res?), "").await }
     }
 
     /// Send a signed action hashing.
@@ -2144,40 +2046,32 @@ impl Client {
 
     #[doc(hidden)]
     pub async fn send(&self, req: ActionRequest) -> Result<Response> {
-        let http_client = self.http_client.clone();
-        let mut url = self.base_url.clone();
-        url.set_path("/exchange");
-
-        let res = http_client
-            .post(url)
+        let request = self
+            .http_client
+            .post(self.url("/exchange"))
             .timeout(Duration::from_secs(5))
-            // .header(header::CONTENT_TYPE, "application/json")
-            // .body(text)
-            .json(&req)
-            .send()
-            .await?;
-
-        let status = res.status();
-        let bytes = res.bytes().await?;
-        let text = String::from_utf8_lossy(&bytes);
-
-        if !status.is_success() {
-            return Err(ApiError(format!("HTTP {status} body={text}")).into());
-        }
-
-        let parsed = serde_json::from_str(&text).with_context(|| format!("body={text}"))?;
-
-        Ok(parsed)
+            .json(&req);
+        post_json(request, "").await
     }
 
-    /// Returns combined perpetual metadata and asset contexts.
-    pub async fn meta_and_asset_ctxs(&self, dex: Option<String>) -> Result<serde_json::Value> {
+    /// This client's base URL with its path set to `path`.
+    fn url(&self, path: &str) -> Url {
+        let mut url = self.base_url.clone();
+        url.set_path(path);
+        url
+    }
+
+    /// Returns perp metadata and asset contexts, aligned by index.
+    pub async fn meta_and_asset_ctxs(
+        &self,
+        dex: Option<String>,
+    ) -> Result<(PerpMeta, Vec<PerpAssetCtx>)> {
         let req = InfoRequest::MetaAndAssetCtxs { dex };
         self.send_info_request("meta_and_asset_ctxs", &req).await
     }
 
-    /// Returns combined spot metadata and asset contexts.
-    pub async fn spot_meta_and_asset_ctxs(&self) -> Result<serde_json::Value> {
+    /// Returns spot metadata and asset contexts.
+    pub async fn spot_meta_and_asset_ctxs(&self) -> Result<(SpotMeta, Vec<WsSpotAssetCtx>)> {
         let req = InfoRequest::SpotMetaAndAssetCtxs;
         self.send_info_request("spot_meta_and_asset_ctxs", &req)
             .await
@@ -2210,7 +2104,7 @@ impl Client {
         user: Address,
         start_time: u64,
         end_time: Option<u64>,
-    ) -> Result<Vec<serde_json::Value>> {
+    ) -> Result<Vec<LedgerEntry>> {
         let req = InfoRequest::UserNonFundingLedgerUpdates {
             user,
             start_time,
@@ -2297,17 +2191,19 @@ impl Client {
     /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/hip-3-deployer-actions#reading-state>
     pub async fn user_star_state(&self, user: Address) -> Result<UserStarState> {
         let req = InfoRequest::UserStarState { user };
-        self.send_info_request("user_star_state", &req).await
+        // The exchange answers `null`, not an empty state, for a user no venue has approved.
+        let state: Option<UserStarState> = self.send_info_request("user_star_state", &req).await?;
+        Ok(state.unwrap_or_default())
     }
 
-    /// Returns all DEXs' meta + asset contexts.
-    pub async fn all_perp_metas(&self) -> Result<serde_json::Value> {
+    /// Returns the metadata of every perp dex, the default dex first.
+    pub async fn all_perp_metas(&self) -> Result<Vec<PerpMeta>> {
         let req = InfoRequest::AllPerpMetas;
         self.send_info_request("all_perp_metas", &req).await
     }
 
-    /// Returns category and description for a coin.
-    pub async fn perp_annotation(&self, coin: String) -> Result<serde_json::Value> {
+    /// Returns category and description for a coin, or `None` if it has none.
+    pub async fn perp_annotation(&self, coin: String) -> Result<Option<PerpAnnotation>> {
         let req = InfoRequest::PerpAnnotation { coin };
         self.send_info_request("perp_annotation", &req).await
     }
@@ -2319,14 +2215,14 @@ impl Client {
     }
 
     /// Returns concise coin annotations.
-    pub async fn perp_concise_annotations(&self) -> Result<serde_json::Value> {
+    pub async fn perp_concise_annotations(&self) -> Result<Vec<(String, PerpConciseAnnotation)>> {
         let req = InfoRequest::PerpConciseAnnotations;
         self.send_info_request("perp_concise_annotations", &req)
             .await
     }
 
     /// Returns spot token deploy state for a user.
-    pub async fn spot_deploy_state(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn spot_deploy_state(&self, user: Address) -> Result<SpotDeployState> {
         let req = InfoRequest::SpotDeployState { user };
         self.send_info_request("spot_deploy_state", &req).await
     }
@@ -2351,14 +2247,15 @@ impl Client {
         self.send_info_request("settled_outcome", &req).await
     }
 
-    /// Returns user portfolio performance.
-    pub async fn portfolio(&self, user: Address) -> Result<serde_json::Value> {
+    /// Returns user portfolio performance by period: `"day"`, `"week"`, `"month"`,
+    /// `"allTime"`, and the same four prefixed with `perp` for the perp side alone.
+    pub async fn portfolio(&self, user: Address) -> Result<Vec<(String, VaultPortfolio)>> {
         let req = InfoRequest::Portfolio { user };
         self.send_info_request("portfolio", &req).await
     }
 
     /// Returns referral state and rewards.
-    pub async fn referral(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn referral(&self, user: Address) -> Result<Referral> {
         let req = InfoRequest::Referral { user };
         self.send_info_request("referral", &req).await
     }
@@ -2382,32 +2279,34 @@ impl Client {
     }
 
     /// Returns delegation history for a user.
-    pub async fn delegator_history(&self, user: Address) -> Result<Vec<serde_json::Value>> {
+    pub async fn delegator_history(&self, user: Address) -> Result<Vec<DelegatorEvent>> {
         let req = InfoRequest::DelegatorHistory { user };
         self.send_info_request("delegator_history", &req).await
     }
 
     /// Returns delegation rewards for a user.
-    pub async fn delegator_rewards(&self, user: Address) -> Result<Vec<serde_json::Value>> {
+    pub async fn delegator_rewards(&self, user: Address) -> Result<Vec<DelegatorReward>> {
         let req = InfoRequest::DelegatorRewards { user };
         self.send_info_request("delegator_rewards", &req).await
     }
 
     /// Returns borrow/lend user state.
-    pub async fn borrow_lend_user_state(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn borrow_lend_user_state(&self, user: Address) -> Result<BorrowLendUserState> {
         let req = InfoRequest::BorrowLendUserState { user };
         self.send_info_request("borrow_lend_user_state", &req).await
     }
 
     /// Returns borrow/lend reserve state for a specific token.
-    pub async fn borrow_lend_reserve_state(&self, token: u32) -> Result<serde_json::Value> {
+    pub async fn borrow_lend_reserve_state(&self, token: u32) -> Result<BorrowLendReserveState> {
         let req = InfoRequest::BorrowLendReserveState { token };
         self.send_info_request("borrow_lend_reserve_state", &req)
             .await
     }
 
     /// Returns all borrow/lend reserve states.
-    pub async fn all_borrow_lend_reserve_states(&self) -> Result<serde_json::Value> {
+    pub async fn all_borrow_lend_reserve_states(
+        &self,
+    ) -> Result<Vec<(u32, BorrowLendReserveState)>> {
         let req = InfoRequest::AllBorrowLendReserveStates;
         self.send_info_request("all_borrow_lend_reserve_states", &req)
             .await
@@ -2419,7 +2318,7 @@ impl Client {
     /// keywords that outcome deployments are built from.
     ///
     /// <https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/hip-4-deployer-actions#read-api>
-    pub async fn outcome_templates(&self) -> Result<serde_json::Value> {
+    pub async fn outcome_templates(&self) -> Result<Vec<OutcomeTemplate>> {
         let req = InfoRequest::OutcomeTemplates;
         self.send_info_request("outcome_templates", &req).await
     }
@@ -2446,7 +2345,7 @@ impl Client {
     }
 
     /// Returns simple open orders for a user.
-    pub async fn simple_open_orders(&self, user: Address) -> Result<Vec<serde_json::Value>> {
+    pub async fn simple_open_orders(&self, user: Address) -> Result<Vec<SimpleOpenOrder>> {
         let req = InfoRequest::OpenOrders { user };
         self.send_info_request("simple_open_orders", &req).await
     }
@@ -2475,7 +2374,7 @@ impl Client {
     }
 
     /// Returns the vaults the user leads.
-    pub async fn leading_vaults(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn leading_vaults(&self, user: Address) -> Result<Vec<LeadingVault>> {
         self.send_info_request("leading_vaults", &InfoRequest::LeadingVaults { user })
             .await
     }
@@ -2483,14 +2382,6 @@ impl Client {
     /// Returns whether the user has accepted terms and may trade.
     pub async fn legal_check(&self, user: Address) -> Result<LegalCheck> {
         self.send_info_request("legal_check", &InfoRequest::LegalCheck { user })
-            .await
-    }
-
-    /// Returns the accounts currently eligible for liquidation.
-    /// The endpoint currently returns HTTP 422 on mainnet and testnet.
-    #[deprecated(note = "The endpoint currently returns HTTP 422 on mainnet and testnet")]
-    pub async fn liquidatable(&self) -> Result<serde_json::Value> {
-        self.send_info_request("liquidatable", &InfoRequest::Liquidatable)
             .await
     }
 
@@ -2526,13 +2417,16 @@ impl Client {
     /// Returns the user's subaccounts in the newer response shape.
     ///
     /// [`subaccounts`](Self::subaccounts) returns the documented shape.
-    pub async fn subaccounts2(&self, user: Address) -> Result<serde_json::Value> {
-        self.send_info_request("subaccounts2", &InfoRequest::SubAccounts2 { user })
-            .await
+    pub async fn subaccounts2(&self, user: Address) -> Result<Vec<SubAccountAllDexs>> {
+        // The exchange answers `null`, not `[]`, for a user with no subaccounts.
+        let subaccounts: Option<Vec<SubAccountAllDexs>> = self
+            .send_info_request("subaccounts2", &InfoRequest::SubAccounts2 { user })
+            .await?;
+        Ok(subaccounts.unwrap_or_default())
     }
 
     /// Returns the user's TWAP order history.
-    pub async fn twap_history(&self, user: Address) -> Result<serde_json::Value> {
+    pub async fn twap_history(&self, user: Address) -> Result<Vec<TwapHistory>> {
         self.send_info_request("twap_history", &InfoRequest::TwapHistory { user })
             .await
     }
@@ -2549,7 +2443,7 @@ impl Client {
         user: Address,
         start_time: u64,
         end_time: Option<u64>,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<Vec<BorrowLendInterest>> {
         let req = InfoRequest::UserBorrowLendInterest {
             user,
             start_time,
@@ -2578,19 +2472,19 @@ impl Client {
     }
 
     /// Returns pending validator votes on L1 actions.
-    pub async fn validator_l1_votes(&self) -> Result<serde_json::Value> {
+    pub async fn validator_l1_votes(&self) -> Result<Vec<ValidatorL1Vote>> {
         self.send_info_request("validator_l1_votes", &InfoRequest::ValidatorL1Votes)
             .await
     }
 
     /// Returns every validator's stake, commission and uptime.
-    pub async fn validator_summaries(&self) -> Result<serde_json::Value> {
+    pub async fn validator_summaries(&self) -> Result<Vec<ValidatorSummary>> {
         self.send_info_request("validator_summaries", &InfoRequest::ValidatorSummaries)
             .await
     }
 
     /// Returns every vault's headline stats.
-    pub async fn vault_summaries(&self) -> Result<serde_json::Value> {
+    pub async fn vault_summaries(&self) -> Result<Vec<VaultSummary>> {
         self.send_info_request("vault_summaries", &InfoRequest::VaultSummaries)
             .await
     }
@@ -2600,7 +2494,7 @@ impl Client {
     /// The matching websocket subscription was removed; subscribe to
     /// [`Subscription::WebData3`](crate::hypercore::types::Subscription::WebData3) for a live
     /// feed.
-    pub async fn web_data2(&self, user: Address, dex: Option<String>) -> Result<serde_json::Value> {
+    pub async fn web_data2(&self, user: Address, dex: Option<String>) -> Result<WebData2> {
         self.send_info_request("web_data2", &InfoRequest::WebData2 { user, dex })
             .await
     }
@@ -2701,7 +2595,7 @@ impl Client {
         self.send(req).await?.into_default()
     }
 
-    /// Stake native token (HYPE).
+    /// Stake native token (HYPE) from spot into staking (`cDeposit`, user-signed EIP-712).
     pub async fn stake<S: SignerSync>(
         &self,
         signer: &S,
@@ -2710,12 +2604,31 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let action = Action::CDeposit { wei };
+        let action = Action::CDeposit(CDepositAction {
+            signature_chain_id: self.chain.arbitrum_id().to_owned(),
+            hyperliquid_chain: self.chain,
+            wei,
+            nonce,
+        });
         let req = action.sign_sync(signer, nonce, vault_address, expires_after, self.chain)?;
         self.send(req).await?.into_default()
     }
 
-    /// Unstake native token (HYPE). 7-day queue.
+    /// Stake native token (HYPE) from spot into staking (`cDeposit2`, agent-signed L1 action).
+    pub async fn stake_agent<S: SignerSync>(
+        &self,
+        signer: &S,
+        wei: u64,
+        nonce: u64,
+        vault_address: Option<Address>,
+        expires_after: Option<DateTime<Utc>>,
+    ) -> Result<()> {
+        let action = Action::CDeposit2 { wei };
+        let req = action.sign_sync(signer, nonce, vault_address, expires_after, self.chain)?;
+        self.send(req).await?.into_default()
+    }
+
+    /// Unstake native token (HYPE) from staking into spot (`cWithdraw`, user-signed EIP-712). 7-day queue.
     pub async fn unstake<S: SignerSync>(
         &self,
         signer: &S,
@@ -2724,7 +2637,12 @@ impl Client {
         vault_address: Option<Address>,
         expires_after: Option<DateTime<Utc>>,
     ) -> Result<()> {
-        let action = Action::CWithdraw { wei };
+        let action = Action::CWithdraw(CWithdrawAction {
+            signature_chain_id: self.chain.arbitrum_id().to_owned(),
+            hyperliquid_chain: self.chain,
+            wei,
+            nonce,
+        });
         let req = action.sign_sync(signer, nonce, vault_address, expires_after, self.chain)?;
         self.send(req).await?.into_default()
     }
@@ -3257,8 +3175,9 @@ impl Client {
             is_finalize,
             nonce,
         });
-        let req = action.sign(signer, nonce, None, None, self.chain).await?;
-        self.send(req).await?.into_default()
+        self.sign_and_send(signer, action, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Remove a trading account's staking link.
@@ -3274,8 +3193,9 @@ impl Client {
             trading_user,
             nonce,
         });
-        let req = action.sign(signer, nonce, None, None, self.chain).await?;
-        self.send(req).await?.into_default()
+        self.sign_and_send(signer, action, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Enable or disable portfolio margin for an account.
@@ -3293,8 +3213,9 @@ impl Client {
             enabled,
             nonce,
         });
-        let req = action.sign(signer, nonce, None, None, self.chain).await?;
-        self.send(req).await?.into_default()
+        self.sign_and_send(signer, action, nonce, None, None)
+            .await?
+            .into_default()
     }
 
     /// Submit a HIP-4 outcome action (`userOutcome`): split, merge, or negate outcome tokens.
@@ -3400,6 +3321,70 @@ impl Client {
             vault_address,
             expires_after,
         )
+    }
+}
+
+/// Decodes a JSON reply from `res`.
+///
+/// A non-success status becomes an [`ApiError`] carrying the body. Both error messages start
+/// with `prefix`, which callers use to name the endpoint.
+pub(crate) async fn decode_json<R>(res: reqwest::Response, prefix: &str) -> Result<R>
+where
+    R: for<'de> Deserialize<'de>,
+{
+    let status = res.status();
+    let bytes = res.bytes().await?;
+    let text = String::from_utf8_lossy(&bytes);
+
+    if !status.is_success() {
+        return Err(ApiError(format!("{prefix}HTTP {status} body={text}")).into());
+    }
+
+    serde_json::from_str(&text).with_context(|| format!("{prefix}body={text}"))
+}
+
+/// Sends `request` and parses the JSON reply.
+async fn post_json<R>(request: reqwest::RequestBuilder, prefix: &str) -> Result<R>
+where
+    R: for<'de> Deserialize<'de>,
+{
+    let res = request.send().await?;
+    decode_json(res, prefix).await
+}
+
+/// Turns the reply to an order, cancel or modify into its per-order statuses.
+///
+/// `pick` takes the statuses out of the reply kind the action expects and hands any other
+/// kind back. Every failure carries `ids`.
+fn order_statuses<T>(
+    resp: Result<Response>,
+    ids: Vec<T>,
+    pick: fn(OkResponse) -> Result<Vec<OrderResponseStatus>, OkResponse>,
+) -> Result<Vec<OrderResponseStatus>, ActionError<T>> {
+    let err = match resp {
+        Ok(Response::Ok(ok)) => match pick(ok) {
+            Ok(statuses) => return Ok(statuses),
+            Err(other) => format!("unexpected response type: {:?}", Response::Ok(other)),
+        },
+        Ok(Response::Err(err)) => err,
+        Err(err) => err.to_string(),
+    };
+    Err(ActionError { ids, err })
+}
+
+/// The statuses of an order or modify reply.
+fn placed(ok: OkResponse) -> Result<Vec<OrderResponseStatus>, OkResponse> {
+    match ok {
+        OkResponse::Order { statuses } => Ok(statuses),
+        other => Err(other),
+    }
+}
+
+/// The statuses of a cancel reply.
+fn canceled(ok: OkResponse) -> Result<Vec<OrderResponseStatus>, OkResponse> {
+    match ok {
+        OkResponse::Cancel { statuses } => Ok(statuses),
+        other => Err(other),
     }
 }
 
@@ -3625,40 +3610,20 @@ where
     ) -> Result<Vec<OrderResponseStatus>, ActionError<Cloid>> {
         let cloids: Vec<_> = batch.orders.iter().map(|req| req.cloid).collect();
 
-        let action = multisig_collect_signatures_with_context(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            Action::Order(batch),
-            self.nonce,
-            vault_address,
-            expires_after,
-            self.client.chain,
-        )
-        .await
-        .map_err(|err| ActionError {
-            ids: cloids.clone(),
-            err: err.to_string(),
-        })?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, vault_address, expires_after)
-            .await
-            .map_err(|err| ActionError {
-                ids: cloids.clone(),
-                err: err.to_string(),
-            })?;
-
-        match resp {
-            Response::Ok(OkResponse::Order { statuses }) => Ok(statuses),
-            Response::Err(err) => Err(ActionError { ids: cloids, err }),
-            _ => Err(ActionError {
-                ids: cloids,
-                err: format!("unexpected response type: {resp:?}"),
-            }),
-        }
+        let resp = async {
+            let action = self
+                .collect(
+                    Action::Order(batch),
+                    self.nonce,
+                    vault_address,
+                    expires_after,
+                )
+                .await?;
+            self.client
+                .sign_and_send(self.lead, action, self.nonce, vault_address, expires_after)
+                .await
+        };
+        order_statuses(resp.await, cloids, placed)
     }
 
     /// Send USDC from the multisig account.
@@ -3675,21 +3640,33 @@ where
     ///
     /// # Parameters
     ///
-    /// - `send`: The UsdSend parameters (destination, amount, time, chain, etc.)
+    /// - `send`: The UsdSend parameters (destination, amount, time). The chain comes
+    ///   from the client, and `send.time` is used as the action nonce.
+    ///
+    /// Signatures are collected with `send.time` as the nonce, and the transaction is
+    /// submitted with the nonce passed to [`multi_sig`](Client::multi_sig), so both
+    /// must be the same value.
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// use hypersdk::hypercore::types::{UsdSend, Chain};
-    /// use hypersdk::hypercore::ARBITRUM_SIGNATURE_CHAIN_ID;
+    /// ```no_run
+    /// use hypersdk::Address;
+    /// use hypersdk::hypercore::{self, PrivateKeySigner, types::UsdSend};
     /// use rust_decimal::dec;
     ///
+    /// # async fn example(
+    /// #     lead_signer: PrivateKeySigner,
+    /// #     signers: Vec<PrivateKeySigner>,
+    /// #     multisig_address: Address,
+    /// #     destination: Address,
+    /// # ) -> anyhow::Result<()> {
+    /// let client = hypercore::mainnet();
+    /// let nonce = chrono::Utc::now().timestamp_millis() as u64;
+    ///
     /// let send = UsdSend {
-    ///     hyperliquid_chain: Chain::Mainnet,
-    ///     signature_chain_id: ARBITRUM_SIGNATURE_CHAIN_ID,
-    ///     destination: "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb".parse()?,
+    ///     destination,
     ///     amount: dec!(100),
-    ///     time: chrono::Utc::now().timestamp_millis() as u64,
+    ///     time: nonce,
     /// };
     ///
     /// client
@@ -3699,6 +3676,8 @@ where
     ///     .await?;
     ///
     /// println!("Successfully sent 100 USDC from multisig account");
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Notes
@@ -3709,23 +3688,8 @@ where
     /// - Amount is in USDC (6 decimals on-chain, but use regular decimal representation)
     pub async fn send_usdc(&self, send: UsdSend) -> Result<()> {
         let nonce = send.time;
-        let action = multisig_collect_signatures(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            send.into_action(self.client.chain()).into(),
-            nonce,
-            self.client.chain,
-        )
-        .await?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
-
-        resp.into_default()
+        self.submit(send.into_action(self.client.chain).into(), nonce)
+            .await
     }
 
     /// Send assets from the multisig account.
@@ -3743,29 +3707,43 @@ where
     ///
     /// # Parameters
     ///
-    /// - `send`: The SendAsset parameters (destination, token, amount, source/dest DEX, etc.)
+    /// - `send`: The SendAsset parameters (destination, token, amount, source/dest DEX, etc.).
+    ///   The chain comes from the client, and `send.nonce` is used as the action nonce.
+    ///
+    /// Signatures are collected with `send.nonce`, and the transaction is submitted with
+    /// the nonce passed to [`multi_sig`](Client::multi_sig), so both must be the same value.
     ///
     /// # Example
     ///
-    /// ```rust,ignore
-    /// use hypersdk::hypercore::types::{SendAsset, SendToken};
-    /// use hypersdk::hypercore::ARBITRUM_MAINNET_CHAIN_ID;
+    /// ```no_run
+    /// use hypersdk::Address;
+    /// use hypersdk::hypercore::{
+    ///     self, PrivateKeySigner,
+    ///     types::{AssetTarget, SendAsset, SendToken},
+    /// };
     /// use rust_decimal::dec;
     ///
+    /// # async fn example(
+    /// #     lead_signer: PrivateKeySigner,
+    /// #     signers: Vec<PrivateKeySigner>,
+    /// #     multisig_address: Address,
+    /// #     destination: Address,
+    /// # ) -> anyhow::Result<()> {
+    /// let client = hypercore::mainnet();
+    /// let nonce = chrono::Utc::now().timestamp_millis() as u64;
+    ///
     /// // Get the token info first
-    /// let tokens = client.spot_meta().await?;
+    /// let tokens = client.spot_tokens().await?;
     /// let usdc = tokens.iter().find(|t| t.name == "USDC").unwrap();
     ///
     /// let send = SendAsset {
-    ///     hyperliquid_chain: Chain::Mainnet,
-    ///     signature_chain_id: ARBITRUM_MAINNET_CHAIN_ID,
-    ///     destination: "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb".parse()?,
-    ///     source_dex: "".to_string(),      // Empty for perp balance
-    ///     destination_dex: "".to_string(), // Empty for recipient's perp balance
+    ///     destination,
+    ///     source_dex: AssetTarget::Perp,      // perp balance
+    ///     destination_dex: AssetTarget::Perp, // recipient's perp balance
     ///     token: SendToken(usdc.clone()),
-    ///     from_sub_account: "".to_string(), // Empty for main account
+    ///     from_sub_account: String::new(),    // empty for the main account
     ///     amount: dec!(100),
-    ///     nonce: chrono::Utc::now().timestamp_millis() as u64,
+    ///     nonce,
     /// };
     ///
     /// client
@@ -3775,33 +3753,20 @@ where
     ///     .await?;
     ///
     /// println!("Successfully sent 100 USDC from multisig account");
+    /// # Ok(())
+    /// # }
     /// ```
     ///
     /// # Notes
     ///
     /// - Uses EIP-712 typed data signatures (different from order placement which uses RMP)
-    /// - Source/destination DEX can be: "" (perp balance), "spot", or other DEX identifiers
-    /// - Token must be obtained from `spot_meta()` API call
+    /// - Source/destination DEX can be [`AssetTarget::Perp`], [`AssetTarget::Spot`], or a HIP-3 [`AssetTarget::Dex`]
+    /// - Token must be obtained from the `spot_tokens()` API call
     /// - Nonce should be unique for each transaction (typically current timestamp in ms)
     pub async fn send_asset(&self, send: SendAsset) -> Result<()> {
         let nonce = send.nonce;
-        let action = multisig_collect_signatures(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            send.into_action(self.client.chain()).into(),
-            nonce,
-            self.client.chain,
-        )
-        .await?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
-
-        resp.into_default()
+        self.submit(send.into_action(self.client.chain).into(), nonce)
+            .await
     }
 
     /// Approve a new agent for the multisig account.
@@ -3841,23 +3806,8 @@ where
             nonce: self.nonce,
         };
 
-        let action = multisig_collect_signatures(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            Action::ApproveAgent(approve_agent),
-            self.nonce,
-            self.client.chain,
-        )
-        .await?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
-
-        resp.into_default()
+        self.submit(Action::ApproveAgent(approve_agent), self.nonce)
+            .await
     }
 
     /// Approve the maximum fee rate a builder can charge for routed orders.
@@ -3872,23 +3822,8 @@ where
             nonce: self.nonce,
         };
 
-        let action = multisig_collect_signatures(
-            self.lead.address(),
-            self.multi_sig_user,
-            self.signers.iter().copied(),
-            self.signatures.iter().copied(),
-            Action::ApproveBuilderFee(approve_builder_fee),
-            self.nonce,
-            self.client.chain,
-        )
-        .await?;
-
-        let resp = self
-            .client
-            .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
-
-        resp.into_default()
+        self.submit(Action::ApproveBuilderFee(approve_builder_fee), self.nonce)
+            .await
     }
 
     /// Convert multisig account back to normal user.
@@ -3920,22 +3855,677 @@ where
             nonce: self.nonce,
         };
 
-        let action = multisig_collect_signatures(
+        self.submit(Action::ConvertToMultiSigUser(convert), self.nonce)
+            .await
+    }
+
+    /// Collects every signer's signature over `action`, signed with `nonce`.
+    async fn collect(
+        &self,
+        action: Action,
+        nonce: u64,
+        vault_address: Option<Address>,
+        expires_after: Option<DateTime<Utc>>,
+    ) -> Result<MultiSigAction> {
+        multisig_collect_signatures_with_context(
             self.lead.address(),
             self.multi_sig_user,
             self.signers.iter().copied(),
             self.signatures.iter().copied(),
-            Action::ConvertToMultiSigUser(convert),
-            self.nonce,
+            action,
+            nonce,
+            vault_address,
+            expires_after,
             self.client.chain,
         )
-        .await?;
+        .await
+    }
 
-        let resp = self
-            .client
+    /// Collects signatures over `action` with `nonce`, then has the lead submit it with the
+    /// builder's own nonce and expects the default reply.
+    async fn submit(&self, action: Action, nonce: u64) -> Result<()> {
+        let action = self.collect(action, nonce, None, None).await?;
+        self.client
             .sign_and_send(self.lead, action, self.nonce, None, None)
-            .await?;
+            .await?
+            .into_default()
+    }
+}
 
-        resp.into_default()
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use alloy::{primitives::B128, signers::local::PrivateKeySigner};
+    use either::Either;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+    use crate::hypercore::types::{Cancel, CancelByCloid, Modify};
+
+    const BOOM: &str = "boom";
+    const NOT_JSON: &str = "not json";
+    const REJECTED: &str = r#"{"status":"err","response":"Insufficient margin"}"#;
+    const DEFAULT_OK: &str = r#"{"status":"ok","response":{"type":"default"}}"#;
+    const ORDER_OK: &str = r#"{"status":"ok","response":{"type":"order","data":{"statuses":[{"resting":{"oid":7}}]}}}"#;
+    const CANCEL_OK: &str =
+        r#"{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}"#;
+
+    const HTTP_500: &str = "HTTP 500 Internal Server Error body=boom";
+    const UNEXPECTED_ORDER: &str =
+        "unexpected response type: Ok(Order { statuses: [Resting { oid: 7, cloid: None }] })";
+    const UNEXPECTED_CANCEL: &str = "unexpected response type: Ok(Cancel { statuses: [Success] })";
+
+    /// One request the server received.
+    #[derive(Debug, Clone)]
+    struct Received {
+        path: String,
+        body: String,
+    }
+
+    impl Received {
+        /// The body as the signed exchange request it should be.
+        fn action(&self) -> ActionRequest {
+            serde_json::from_str(&self.body).unwrap()
+        }
+    }
+
+    /// A local HTTP server that answers every request with one fixed reply.
+    struct Server {
+        url: Url,
+        received: Arc<Mutex<Vec<Received>>>,
+    }
+
+    impl Server {
+        async fn start(status: u16, body: &'static str) -> Self {
+            Self::start_delayed(status, body, Duration::ZERO).await
+        }
+
+        /// Reads each request in full, waits `delay`, then replies with `status` and `body`.
+        async fn start_delayed(status: u16, body: &'static str, delay: Duration) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let log = received.clone();
+            tokio::spawn(async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let log = log.clone();
+                    tokio::spawn(async move {
+                        let request = read_request(&mut socket).await;
+                        log.lock().unwrap().push(request);
+                        tokio::time::sleep(delay).await;
+                        let response = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        // The client may have given up already, after a timeout.
+                        let _ = socket.write_all(response.as_bytes()).await;
+                    });
+                }
+            });
+            Self { url, received }
+        }
+
+        fn client(&self) -> Client {
+            Client::new(Chain::Mainnet).with_url(self.url.clone())
+        }
+
+        /// The only request received so far.
+        fn request(&self) -> Received {
+            let received = self.received.lock().unwrap();
+            assert_eq!(received.len(), 1, "requests: {received:?}");
+            received[0].clone()
+        }
+    }
+
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> Received {
+        let mut request = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "client closed before sending the request");
+            request.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&request);
+            let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                continue;
+            };
+            let length: usize = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map(|(_, value)| value.trim().parse().unwrap())
+                .unwrap();
+            if body.len() >= length {
+                let path = head.split_whitespace().nth(1).unwrap().to_owned();
+                return Received {
+                    path,
+                    body: body.to_owned(),
+                };
+            }
+        }
+    }
+
+    fn signer() -> PrivateKeySigner {
+        PrivateKeySigner::random()
+    }
+
+    fn cloid(byte: u8) -> Cloid {
+        B128::repeat_byte(byte)
+    }
+
+    fn order(cloid: Cloid) -> OrderRequest {
+        OrderRequest {
+            asset: 0,
+            is_buy: true,
+            limit_px: Decimal::ONE,
+            sz: Decimal::ONE,
+            reduce_only: false,
+            order_type: OrderTypePlacement::Limit {
+                tif: TimeInForce::Gtc,
+            },
+            cloid,
+        }
+    }
+
+    fn batch_order() -> BatchOrder {
+        BatchOrder {
+            orders: vec![order(cloid(1)), order(cloid(2))],
+            grouping: OrderGrouping::Na,
+            builder: None,
+        }
+    }
+
+    fn batch_cancel() -> BatchCancel {
+        BatchCancel {
+            cancels: vec![Cancel { asset: 0, oid: 11 }, Cancel { asset: 0, oid: 12 }],
+            fast: false,
+        }
+    }
+
+    fn batch_cancel_cloid() -> BatchCancelCloid {
+        BatchCancelCloid {
+            cancels: vec![CancelByCloid {
+                asset: 0,
+                cloid: cloid(3),
+            }],
+            fast: false,
+        }
+    }
+
+    fn batch_modify() -> BatchModify {
+        BatchModify {
+            modifies: vec![
+                Modify {
+                    oid: Either::Left(21),
+                    order: order(cloid(4)),
+                },
+                Modify {
+                    oid: Either::Right(cloid(5)),
+                    order: order(cloid(5)),
+                },
+            ],
+            always_place: false,
+        }
+    }
+
+    fn usdc() -> SpotToken {
+        token("USDC")
+    }
+
+    fn token(name: &str) -> SpotToken {
+        SpotToken {
+            name: name.into(),
+            index: 0,
+            token_id: cloid(9),
+            evm_contract: None,
+            cross_chain_address: None,
+            sz_decimals: 2,
+            wei_decimals: 8,
+            evm_extra_decimals: 0,
+        }
+    }
+
+    async fn place(server: &Server) -> Result<Vec<OrderResponseStatus>, ActionError<Cloid>> {
+        server
+            .client()
+            .place(&signer(), batch_order(), 1, None, None)
+            .await
+    }
+
+    async fn cancel(server: &Server) -> Result<Vec<OrderResponseStatus>, ActionError<u64>> {
+        server
+            .client()
+            .cancel(&signer(), batch_cancel(), 1, None, None)
+            .await
+    }
+
+    async fn cancel_by_cloid(
+        server: &Server,
+    ) -> Result<Vec<OrderResponseStatus>, ActionError<Cloid>> {
+        server
+            .client()
+            .cancel_by_cloid(&signer(), batch_cancel_cloid(), 1, None, None)
+            .await
+    }
+
+    async fn modify(server: &Server) -> Result<Vec<OrderResponseStatus>, ActionError<OidOrCloid>> {
+        server
+            .client()
+            .modify(&signer(), batch_modify(), 1, None, None)
+            .await
+    }
+
+    async fn multisig_place(
+        server: &Server,
+    ) -> Result<Vec<OrderResponseStatus>, ActionError<Cloid>> {
+        let lead = signer();
+        let other = signer();
+        server
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 1)
+            .signer(&other)
+            .place(batch_order(), None, None)
+            .await
+    }
+
+    /// The action of the only request received, which must have gone to `/exchange`.
+    fn sent_action(server: &Server) -> Action {
+        let request = server.request();
+        assert_eq!(request.path, "/exchange");
+        request.action().action
+    }
+
+    #[tokio::test]
+    async fn place_reports_each_response_shape() {
+        let cloids = vec![cloid(1), cloid(2)];
+
+        let server = Server::start(500, BOOM).await;
+        let err = place(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), cloids);
+        assert!(matches!(sent_action(&server), Action::Order(_)));
+
+        let err = place(&Server::start(200, NOT_JSON).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "body=not json");
+
+        let err = place(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+        assert_eq!(err.ids(), cloids);
+
+        let statuses = place(&Server::start(200, ORDER_OK).await).await.unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Resting { oid: 7, cloid: None }]");
+
+        let err = place(&Server::start(200, CANCEL_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_CANCEL);
+        assert_eq!(err.ids(), cloids);
+    }
+
+    #[tokio::test]
+    async fn cancel_reports_each_response_shape() {
+        let oids = vec![11, 12];
+
+        let server = Server::start(500, BOOM).await;
+        let err = cancel(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), oids);
+        assert!(matches!(sent_action(&server), Action::Cancel(_)));
+
+        let err = cancel(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+        assert_eq!(err.ids(), oids);
+
+        let statuses = cancel(&Server::start(200, CANCEL_OK).await).await.unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Success]");
+
+        let err = cancel(&Server::start(200, ORDER_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_ORDER);
+        assert_eq!(err.ids(), oids);
+    }
+
+    #[tokio::test]
+    async fn cancel_by_cloid_reports_each_response_shape() {
+        let cloids = vec![cloid(3)];
+
+        let server = Server::start(500, BOOM).await;
+        let err = cancel_by_cloid(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), cloids);
+        assert!(matches!(sent_action(&server), Action::CancelByCloid(_)));
+
+        let err = cancel_by_cloid(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+
+        let statuses = cancel_by_cloid(&Server::start(200, CANCEL_OK).await)
+            .await
+            .unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Success]");
+
+        let err = cancel_by_cloid(&Server::start(200, ORDER_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_ORDER);
+        assert_eq!(err.ids(), cloids);
+    }
+
+    #[tokio::test]
+    async fn modify_reports_each_response_shape() {
+        let ids = vec![Either::Left(21), Either::Right(cloid(5))];
+
+        let server = Server::start(500, BOOM).await;
+        let err = modify(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), ids);
+        assert!(matches!(sent_action(&server), Action::BatchModify(_)));
+
+        let err = modify(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+
+        let statuses = modify(&Server::start(200, ORDER_OK).await).await.unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Resting { oid: 7, cloid: None }]");
+
+        let err = modify(&Server::start(200, CANCEL_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_CANCEL);
+        assert_eq!(err.ids(), ids);
+    }
+
+    #[tokio::test]
+    async fn multisig_place_reports_each_response_shape() {
+        let cloids = vec![cloid(1), cloid(2)];
+
+        let server = Server::start(500, BOOM).await;
+        let err = multisig_place(&server).await.unwrap_err();
+        assert_eq!(err.message(), HTTP_500);
+        assert_eq!(err.ids(), cloids);
+        let Action::MultiSig(multisig) = sent_action(&server) else {
+            panic!("expected a multiSig action");
+        };
+        assert!(matches!(*multisig.payload.action, Action::Order(_)));
+
+        let err = multisig_place(&Server::start(200, REJECTED).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), "Insufficient margin");
+
+        let statuses = multisig_place(&Server::start(200, ORDER_OK).await)
+            .await
+            .unwrap();
+        assert_eq!(format!("{statuses:?}"), "[Resting { oid: 7, cloid: None }]");
+
+        let err = multisig_place(&Server::start(200, CANCEL_OK).await)
+            .await
+            .unwrap_err();
+        assert_eq!(err.message(), UNEXPECTED_CANCEL);
+        assert_eq!(err.ids(), cloids);
+    }
+
+    #[tokio::test]
+    async fn multisig_send_usdc_signs_with_the_send_time_and_submits_with_the_builder_nonce() {
+        let lead = signer();
+        let send = UsdSend {
+            destination: Address::repeat_byte(8),
+            amount: Decimal::ONE,
+            time: 42,
+        };
+
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 99)
+            .send_usdc(send.clone())
+            .await
+            .unwrap();
+        let request = server.request();
+        assert_eq!(request.path, "/exchange");
+        let request = request.action();
+        assert_eq!(request.nonce, 99);
+        let Action::MultiSig(multisig) = request.action else {
+            panic!("expected a multiSig action");
+        };
+        let Action::UsdSend(inner) = *multisig.payload.action else {
+            panic!("expected a usdSend inner action");
+        };
+        assert_eq!(inner.time, 42);
+
+        let err = Server::start(500, BOOM)
+            .await
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 99)
+            .send_usdc(send.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), HTTP_500);
+
+        let err = Server::start(200, ORDER_OK)
+            .await
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 99)
+            .send_usdc(send)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "unexpected response: Ok(Order { statuses: [Resting { oid: 7, cloid: None }] })"
+        );
+    }
+
+    #[tokio::test]
+    async fn multisig_approve_agent_submits_one_multisig_request() {
+        let lead = signer();
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .multi_sig(&lead, Address::repeat_byte(7), 99)
+            .approve_agent(Address::repeat_byte(6), "bot".into())
+            .await
+            .unwrap();
+        let request = server.request().action();
+        assert_eq!(request.nonce, 99);
+        let Action::MultiSig(multisig) = request.action else {
+            panic!("expected a multiSig action");
+        };
+        let Action::ApproveAgent(inner) = *multisig.payload.action else {
+            panic!("expected an approveAgent inner action");
+        };
+        assert_eq!(inner.nonce, 99);
+        assert_eq!(inner.agent_name.as_deref(), Some("bot"));
+    }
+
+    #[tokio::test]
+    async fn send_reports_http_and_parse_errors() {
+        let req = || {
+            Action::Noop
+                .sign_sync(&signer(), 1, None, None, Chain::Mainnet)
+                .unwrap()
+        };
+
+        let server = Server::start(500, BOOM).await;
+        let err = server.client().send(req()).await.unwrap_err();
+        assert_eq!(err.to_string(), HTTP_500);
+        assert!(matches!(sent_action(&server), Action::Noop));
+
+        let err = Server::start(200, NOT_JSON)
+            .await
+            .client()
+            .send(req())
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "body=not json");
+        assert!(format!("{err:#}").starts_with("body=not json: "), "{err:#}");
+
+        let resp = Server::start(200, REJECTED)
+            .await
+            .client()
+            .send(req())
+            .await
+            .unwrap();
+        assert!(matches!(resp, Response::Err(ref err) if err == "Insufficient margin"));
+    }
+
+    #[tokio::test]
+    async fn sign_and_send_sync_reports_parse_errors_with_their_cause() {
+        let err = Server::start(200, NOT_JSON)
+            .await
+            .client()
+            .noop(&signer(), 1, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "body=not json");
+        assert!(format!("{err:#}").starts_with("body=not json: "), "{err:#}");
+
+        let err = Server::start(200, REJECTED)
+            .await
+            .client()
+            .noop(&signer(), 1, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Insufficient margin");
+    }
+
+    #[tokio::test]
+    async fn send_info_request_labels_its_errors() {
+        let req = InfoRequest::ExchangeStatus;
+
+        let server = Server::start(500, BOOM).await;
+        let err = server
+            .client()
+            .send_info_request::<ExchangeStatus>("probe", &req)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "[probe] HTTP 500 Internal Server Error body=boom"
+        );
+        let request = server.request();
+        assert_eq!(request.path, "/info");
+        assert_eq!(request.body, r#"{"type":"exchangeStatus"}"#);
+
+        let err = Server::start(200, NOT_JSON)
+            .await
+            .client()
+            .send_info_request::<ExchangeStatus>("probe", &req)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "[probe] body=not json");
+        assert!(
+            format!("{err:#}").starts_with("[probe] body=not json: "),
+            "{err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn user_signed_actions_go_through_send() {
+        let server = Server::start(500, BOOM).await;
+        let err = server
+            .client()
+            .link_staking_user(&signer(), Address::repeat_byte(5), false, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), HTTP_500);
+        assert!(matches!(sent_action(&server), Action::LinkStakingUser(_)));
+
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .approve_agent(&signer(), Address::repeat_byte(6), String::new(), 1)
+            .await
+            .unwrap();
+        assert!(matches!(sent_action(&server), Action::ApproveAgent(_)));
+    }
+
+    #[tokio::test]
+    async fn transfers_between_spot_and_perps_set_the_direction() {
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .transfer_to_spot(&signer(), usdc(), Decimal::ONE, 1)
+            .await
+            .unwrap();
+        let Action::SendAsset(to_spot) = sent_action(&server) else {
+            panic!("expected a sendAsset action");
+        };
+
+        let server = Server::start(200, DEFAULT_OK).await;
+        server
+            .client()
+            .transfer_to_perps(&signer(), usdc(), Decimal::ONE, 1)
+            .await
+            .unwrap();
+        let Action::SendAsset(to_perps) = sent_action(&server) else {
+            panic!("expected a sendAsset action");
+        };
+
+        assert_eq!(to_spot.source_dex, to_perps.destination_dex);
+        assert_eq!(to_spot.destination_dex, to_perps.source_dex);
+        assert_eq!(to_spot.destination_dex, "spot");
+
+        let client = Client::new(Chain::Mainnet);
+        let err = client
+            .transfer_to_spot(&signer(), token("PURR"), Decimal::ONE, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "only USDC is accepted, tried to transfer PURR"
+        );
+        let err = client
+            .transfer_to_perps(&signer(), token("PURR"), Decimal::ONE, 1)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "only USDC is accepted, tried to transfer PURR"
+        );
+    }
+
+    /// `send` overrides the client timeout with 5 seconds; the other paths keep the
+    /// client's own. A 1 second client and a 2 second reply tell them apart.
+    #[tokio::test]
+    async fn send_uses_its_own_timeout_and_the_rest_use_the_clients() {
+        let server = Server::start_delayed(200, DEFAULT_OK, Duration::from_secs(2)).await;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let client = server.client().with_http_client(http);
+
+        let signer = signer();
+        let req = Action::Noop
+            .sign_sync(&signer, 1, None, None, Chain::Mainnet)
+            .unwrap();
+        let (send, noop, info, link) = tokio::join!(
+            client.send(req),
+            client.noop(&signer, 1, None, None),
+            client.send_info_request::<ExchangeStatus>("probe", &InfoRequest::ExchangeStatus),
+            client.link_staking_user(&signer, Address::repeat_byte(5), false, 1),
+        );
+
+        send.unwrap().into_default().unwrap();
+        link.unwrap();
+        for err in [noop.unwrap_err(), info.unwrap_err()] {
+            let err = err.downcast::<reqwest::Error>().unwrap();
+            assert!(err.is_timeout(), "{err}");
+        }
     }
 }

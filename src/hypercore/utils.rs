@@ -6,6 +6,8 @@
 //! - EIP-712 typed data generation
 //! - Solidity struct definitions for EIP-712 signing
 
+use std::{fmt, str::FromStr};
+
 use alloy::{
     dyn_abi::{Eip712Types, PropertyDef, Resolver, TypedData},
     primitives::{Address, B256, U256, keccak256},
@@ -23,6 +25,12 @@ pub(super) fn serialize_agent_name<S: Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(value.as_deref().unwrap_or_default())
+}
+
+pub(super) fn deserialize_agent_name<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.filter(|s| !s.is_empty()))
 }
 
 /// Enrich the ordinary user-signed schema, preserving its field order.
@@ -164,21 +172,24 @@ pub(super) mod oid_or_cloid {
     }
 }
 
-/// Serializes a cloid (B128) as a hex string.
-pub(super) fn serialize_cloid_as_hex<S>(value: &Cloid, serializer: S) -> Result<S::Ok, S::Error>
+/// Serializes a value as `0x`-prefixed lowercase hex (`{:#x}`).
+pub(super) fn serialize_lower_hex<T, S>(value: &T, serializer: S) -> Result<S::Ok, S::Error>
 where
+    T: fmt::LowerHex,
     S: Serializer,
 {
     serializer.serialize_str(&format!("{:#x}", value))
 }
 
-/// Deserializes a cloid (B128) from a hex string.
-pub(super) fn deserialize_cloid_from_hex<'de, D>(deserializer: D) -> Result<Cloid, D::Error>
+/// Deserializes a value from a string through its `FromStr` impl.
+pub(super) fn deserialize_from_str<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
+    T: FromStr,
+    T::Err: fmt::Display,
     D: Deserializer<'de>,
 {
     let s = String::deserialize(deserializer)?;
-    s.parse::<Cloid>().map_err(serde::de::Error::custom)
+    s.parse::<T>().map_err(serde::de::Error::custom)
 }
 
 /// Returns `true` if the cloid is zero (used for `skip_serializing_if`).
@@ -187,33 +198,6 @@ where
 /// to match the Python SDK and server-side hashing behavior.
 pub(super) fn is_cloid_zero(value: &Cloid) -> bool {
     value.is_zero()
-}
-
-/// Serializes a non-zero cloid as a hex string (same as `serialize_cloid_as_hex`).
-///
-/// This is used in combination with `skip_serializing_if = "is_cloid_zero"` so this
-/// function is only called for non-zero cloids.
-pub(super) fn serialize_cloid_option<S>(value: &Cloid, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serialize_cloid_as_hex(value, serializer)
-}
-
-/// Deserializes a cloid from a hex string, defaulting to zero if absent.
-pub(super) fn deserialize_cloid_option<'de, D>(deserializer: D) -> Result<Cloid, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    deserialize_cloid_from_hex(deserializer)
-}
-
-/// Serializes an address as a hex string.
-pub(super) fn serialize_address_as_hex<S>(value: &Address, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.serialize_str(&format!("{:#x}", value))
 }
 
 /// Serializes an optional address as a lowercase hex string, or `null` when absent.
@@ -225,7 +209,7 @@ where
     S: Serializer,
 {
     match value {
-        Some(address) => serialize_address_as_hex(address, serializer),
+        Some(address) => serialize_lower_hex(address, serializer),
         None => serializer.serialize_none(),
     }
 }
@@ -262,53 +246,19 @@ where
     }
 }
 
-/// Deserializes an address from a hex string.
-pub(super) fn deserialize_address_from_hex<'de, D>(deserializer: D) -> Result<Address, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let s = String::deserialize(deserializer)?;
-    s.parse::<Address>().map_err(serde::de::Error::custom)
-}
-
-/// Serializes a U256 value as a hex string.
-pub(super) fn serialize_as_hex<S>(value: &U256, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.serialize_str(&format!("{:#x}", value))
-}
-
-/// Serializes SignersConfig as a JSON string, or "null" if authorized_users is empty.
-///
-/// When converting a multisig user back to a normal user, the signers field should be "null".
-pub(super) fn serialize_signers_as_json<S>(
-    value: &super::types::api::SignersConfig,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    if value.authorized_users.is_empty() {
-        serializer.serialize_str("null")
-    } else {
-        let json = serde_json::to_string(value).map_err(serde::ser::Error::custom)?;
-        serializer.serialize_str(&json)
-    }
-}
-
-pub(super) fn deserialize_signers_as_json<'de, D>(
+/// Deserializes an optional address from a hex string or `null`, including in MessagePack.
+pub(super) fn deserialize_option_address_from_hex<'de, D>(
     deserializer: D,
-) -> Result<super::types::api::SignersConfig, D::Error>
+) -> Result<Option<Address>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let s = String::deserialize(deserializer)?;
-    if s == "null" {
-        Ok(Default::default())
-    } else {
-        let data = serde_json::from_str(&s).map_err(serde::de::Error::custom)?;
-        Ok(data)
+    match Option::<String>::deserialize(deserializer)? {
+        Some(s) => s
+            .parse::<Address>()
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        None => Ok(None),
     }
 }
 
@@ -362,52 +312,17 @@ pub(super) fn rmp_hash<T: Serialize>(
     Ok(B256::from(signature))
 }
 
-/// Returns the EIP-712 typed data for a message.
-///
-/// This function creates the TypedData structure required for EIP-712 signing,
-/// including the domain, types, and message data.
-///
-/// # Arguments
-///
-/// * `msg` - The message to create typed data for
-/// * `multi_sig` - Optional multisig information (multisig user address, outer signer address)
-///
-/// # Returns
-///
-/// A TypedData structure ready for EIP-712 signing.
-///
-/// # Type Parameters
-///
-/// * `T` - The Solidity struct type that defines the message structure
-pub(super) fn get_typed_data<T: SolStruct>(
-    msg: &impl Serialize,
-    chain: Chain,
-    multi_sig: Option<(Address, Address)>,
-) -> TypedData {
-    let mut resolver = Resolver::from_struct::<T>();
-    resolver
-        .ingest_string(T::eip712_encode_type())
-        .expect("failed to ingest EIP-712 type");
-
-    let mut types = Eip712Types::from(&resolver);
+/// Returns the EIP-712 typed data for a message, with the primary type renamed to
+/// `HyperliquidTransaction:<T::NAME>`.
+pub(super) fn get_typed_data<T: SolStruct>(msg: &impl Serialize, chain: Chain) -> TypedData {
+    let mut types = Eip712Types::from(&Resolver::from_struct::<T>());
     let agent_type = types.remove(T::NAME).unwrap();
-
-    let mut msg = serde_json::to_value(msg).unwrap();
-    if let Some((multi_sig_address, lead)) = multi_sig {
-        let obj = msg.as_object_mut().unwrap();
-        obj.insert(
-            "payloadMultiSigUser".into(),
-            multi_sig_address.to_string().to_lowercase().into(),
-        );
-        obj.insert("outerSigner".into(), lead.to_string().to_lowercase().into());
-    }
-
     types.insert(format!("{HYPERLIQUID_EIP_PREFIX}{}", T::NAME), agent_type);
 
     TypedData {
         domain: chain.domain(),
         resolver: Resolver::from(types),
         primary_type: format!("{HYPERLIQUID_EIP_PREFIX}{}", T::NAME),
-        message: msg,
+        message: serde_json::to_value(msg).unwrap(),
     }
 }

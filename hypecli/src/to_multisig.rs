@@ -3,10 +3,13 @@
 use clap::Parser;
 use hypersdk::{
     Address,
-    hypercore::{HttpClient, NonceHandler},
+    hypercore::{
+        HttpClient,
+        api::{Action, ConvertToMultiSigUser, SignersConfig},
+    },
 };
 
-use crate::{SignerArgs, utils};
+use crate::{SignerArgs, presign::PresignArgs, utils};
 
 /// Convert a regular user to a multi-sig user.
 ///
@@ -25,6 +28,9 @@ pub struct ToMultiSigCmd {
     /// Signature threshold (number of signatures required)
     #[arg(long)]
     threshold: usize,
+
+    #[command(flatten)]
+    presign: PresignArgs,
 }
 
 impl ToMultiSigCmd {
@@ -32,15 +38,40 @@ impl ToMultiSigCmd {
         let signer = utils::find_signer(&self.common, None).await?;
         let client = HttpClient::new(self.chain);
 
-        println!("Converting user {} to multi-sig...", signer.address());
-        println!("Authorized users: {:?}", self.authorized_user);
-        println!("Threshold: {}", self.threshold);
+        let log = |msg: std::fmt::Arguments<'_>| {
+            if self.presign.is_enabled() {
+                eprintln!("{msg}");
+            } else {
+                println!("{msg}");
+            }
+        };
 
-        let nonce = NonceHandler::default().next();
+        log(format_args!(
+            "Converting user {} to multi-sig...",
+            signer.address()
+        ));
+        log(format_args!("Authorized users: {:?}", self.authorized_user));
+        log(format_args!("Threshold: {}", self.threshold));
 
-        client
-            .convert_to_multisig(&signer, self.authorized_user, self.threshold, nonce)
-            .await?;
+        let chain = self.chain;
+        let nonce = self.presign.nonce_or_now();
+        let action = Action::ConvertToMultiSigUser(ConvertToMultiSigUser {
+            signature_chain_id: chain.arbitrum_id().to_owned(),
+            hyperliquid_chain: chain,
+            signers: SignersConfig {
+                authorized_users: self.authorized_user,
+                threshold: self.threshold,
+            },
+            nonce,
+        });
+        let request = action.sign(&signer, nonce, None, None, chain).await?;
+
+        if self.presign.is_enabled() {
+            self.presign.emit(&request, chain)?;
+            return Ok(());
+        }
+
+        client.send(request).await?.into_default()?;
 
         println!(
             "Successfully converted {} to multi-sig user",

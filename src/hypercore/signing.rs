@@ -7,6 +7,11 @@
 //! `prehash`, and `recover` methods. Individual action types can be converted to
 //! `Action` using `Into`.
 
+use crate::hypercore::{
+    Chain,
+    api::{Action, ActionRequest, MultiSigAction, MultiSigPayload},
+    types::{CORE_MAINNET_EIP712_DOMAIN, Signature, solidity},
+};
 use alloy::{
     dyn_abi::TypedData,
     primitives::{Address, B256},
@@ -14,14 +19,6 @@ use alloy::{
 };
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use serde::Serialize;
-
-use crate::hypercore::{
-    Chain,
-    api::{Action, MultiSigAction, MultiSigPayload},
-    types::{CORE_MAINNET_EIP712_DOMAIN, Signature, solidity},
-    utils::{get_typed_data, rmp_hash},
-};
 
 /// Computes the EIP-712 signing hash for an Agent struct with the given connection ID.
 ///
@@ -30,11 +27,7 @@ use crate::hypercore::{
 #[inline(always)]
 pub fn agent_signing_hash(chain: Chain, connection_id: B256) -> B256 {
     use alloy::sol_types::SolStruct;
-    let agent = solidity::Agent {
-        source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
-        connectionId: connection_id,
-    };
-    agent.eip712_signing_hash(&CORE_MAINNET_EIP712_DOMAIN)
+    solidity::Agent::new(chain, connection_id).eip712_signing_hash(&CORE_MAINNET_EIP712_DOMAIN)
 }
 
 /// Signs an L1 action with EIP-712 (asynchronous version).
@@ -44,10 +37,7 @@ pub async fn sign_l1_action<S: Signer + Send + Sync>(
     chain: Chain,
     connection_id: B256,
 ) -> anyhow::Result<Signature> {
-    let agent = solidity::Agent {
-        source: if chain.is_mainnet() { "a" } else { "b" }.to_string(),
-        connectionId: connection_id,
-    };
+    let agent = solidity::Agent::new(chain, connection_id);
     // Hardware signers need the typed fields, not just a precomputed hash.
     let typed_data = TypedData::from_struct(&agent, Some(CORE_MAINNET_EIP712_DOMAIN.clone()));
     let sig = signer.sign_dynamic_typed_data(&typed_data).await?;
@@ -64,34 +54,14 @@ pub fn multisig_lead_msg_sync<S: SignerSync>(
     maybe_vault_address: Option<Address>,
     maybe_expires_after: Option<DateTime<Utc>>,
     chain: Chain,
-) -> Result<crate::hypercore::api::ActionRequest> {
-    let expires_after = maybe_expires_after.map(|after| after.timestamp_millis() as u64);
-    let multsig_hash = rmp_hash(&action, nonce, maybe_vault_address, expires_after)?;
-
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Envelope {
-        hyperliquid_chain: String,
-        multi_sig_action_hash: String,
-        nonce: u64,
-    }
-
-    let envelope = Envelope {
-        hyperliquid_chain: chain.to_string(),
-        multi_sig_action_hash: multsig_hash.to_string(),
+) -> Result<ActionRequest> {
+    Action::MultiSig(action).sign_sync(
+        signer,
         nonce,
-    };
-
-    let typed_data = get_typed_data::<solidity::SendMultiSig>(&envelope, chain, None);
-    let sig = signer.sign_dynamic_typed_data_sync(&typed_data)?.into();
-
-    Ok(crate::hypercore::api::ActionRequest {
-        signature: sig,
-        action: Action::MultiSig(action),
-        nonce,
-        vault_address: maybe_vault_address,
-        expires_after,
-    })
+        maybe_vault_address,
+        maybe_expires_after,
+        chain,
+    )
 }
 
 /// Signs a multisig action for submission to the exchange (asynchronous).
@@ -104,34 +74,16 @@ pub async fn multisig_lead_msg<S: Signer + Send + Sync>(
     maybe_vault_address: Option<Address>,
     maybe_expires_after: Option<DateTime<Utc>>,
     chain: Chain,
-) -> Result<crate::hypercore::api::ActionRequest> {
-    let expires_after = maybe_expires_after.map(|after| after.timestamp_millis() as u64);
-    let multsig_hash = rmp_hash(&action, nonce, maybe_vault_address, expires_after)?;
-
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Envelope {
-        hyperliquid_chain: String,
-        multi_sig_action_hash: String,
-        nonce: u64,
-    }
-
-    let envelope = Envelope {
-        hyperliquid_chain: chain.to_string(),
-        multi_sig_action_hash: multsig_hash.to_string(),
-        nonce,
-    };
-
-    let typed_data = get_typed_data::<solidity::SendMultiSig>(&envelope, chain, None);
-    let sig = signer.sign_dynamic_typed_data(&typed_data).await?.into();
-
-    Ok(crate::hypercore::api::ActionRequest {
-        signature: sig,
-        action: Action::MultiSig(action),
-        nonce,
-        vault_address: maybe_vault_address,
-        expires_after,
-    })
+) -> Result<ActionRequest> {
+    Action::MultiSig(action)
+        .sign(
+            signer,
+            nonce,
+            maybe_vault_address,
+            maybe_expires_after,
+            chain,
+        )
+        .await
 }
 
 /// Collects signatures from all signers for a multisig action, with support for appending pre-existing signatures.
@@ -301,6 +253,59 @@ mod tests {
             recovered_address, expected_address,
             "Recovered address should match the signer's address for RMP-based action"
         );
+    }
+
+    /// Pins the lead signature over a multisig envelope, sync and async, with and
+    /// without a vault and expiry.
+    #[tokio::test]
+    async fn multisig_lead_msg_sync_matches_async_and_recovers() {
+        let signer = get_signer();
+        let multi_sig_user: Address = "0x1111111111111111111111111111111111111111"
+            .parse()
+            .unwrap();
+        let nonce = 1_700_000_000_000u64;
+        let vault: Address = "0x3333333333333333333333333333333333333333"
+            .parse()
+            .unwrap();
+        let expiry = DateTime::<Utc>::from_timestamp_millis(1_700_000_060_000).unwrap();
+        let cases = [
+            (
+                Chain::Mainnet,
+                None,
+                None,
+                "0xf3fd4b2e2c442f10c9c512c6c340286f14be6f28a8c89557c7e808bfca67cc523662f034e51d5cddf6279963c84ed3a80e087383d61b102cf0b894b135e9679b1b",
+            ),
+            (
+                Chain::Testnet,
+                Some(vault),
+                Some(expiry),
+                "0xeed3d8b5499ebb3c3ffe5216f85684c7e401e321d10ff4c4e064bff767c67df74d2f50f6d4a14fc8ae32d8e577795fa890a4ba92ad687645d884db80af25e68c1b",
+            ),
+        ];
+        for (chain, vault, expiry, expected) in cases {
+            let multi = multisig_collect_signatures_with_context(
+                signer.address(),
+                multi_sig_user,
+                std::iter::once(&signer),
+                std::iter::empty(),
+                Action::Noop,
+                nonce,
+                vault,
+                expiry,
+                chain,
+            )
+            .await
+            .unwrap();
+            let sync = multisig_lead_msg_sync(&signer, multi.clone(), nonce, vault, expiry, chain)
+                .unwrap();
+            let async_ = multisig_lead_msg(&signer, multi, nonce, vault, expiry, chain)
+                .await
+                .unwrap();
+            let json = serde_json::to_string(&sync).unwrap();
+            assert_eq!(json, serde_json::to_string(&async_).unwrap());
+            assert_eq!(sync.signature.to_string(), expected);
+            assert_eq!(sync.recover(chain).unwrap(), signer.address());
+        }
     }
 
     #[test]

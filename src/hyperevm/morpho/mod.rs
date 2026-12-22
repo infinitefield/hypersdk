@@ -63,10 +63,10 @@ use alloy::{
     providers::Provider,
     transports::TransportError,
 };
-use num_traits::{FromPrimitive, One, ToPrimitive};
+use rust_decimal::prelude::{FromPrimitive, One, ToPrimitive};
 
 use crate::hyperevm::{
-    DynProvider,
+    DEFAULT_RPC_URL, DynProvider,
     morpho::contracts::{
         IIrm,
         IMetaMorpho::{self, IMetaMorphoInstance},
@@ -76,6 +76,14 @@ use crate::hyperevm::{
 };
 
 pub mod contracts;
+
+/// 1e18, the fixed-point scale Morpho uses for rates and fees.
+const WAD: u128 = 1_000_000_000_000_000_000;
+
+/// Converts `value` into the caller's numeric type.
+fn from_u128<T: FromPrimitive>(value: u128) -> anyhow::Result<T> {
+    T::from_u128(value).ok_or_else(|| anyhow::anyhow!("unable to convert u128 into Float"))
+}
 
 /// Morpho market identifier.
 ///
@@ -185,7 +193,7 @@ where
         F: Fn(U256) -> T256,
     {
         let zero = convert(U256::ZERO);
-        let wad = convert(U256::from(1_000_000_000_000_000_000u128));
+        let wad = convert(U256::from(WAD));
 
         if self.total_deposits.is_zero() {
             return zero;
@@ -272,8 +280,7 @@ impl Client<DynProvider> {
     /// # }
     /// ```
     pub async fn mainnet() -> Result<Self, TransportError> {
-        let provider = DynProvider::new(super::mainnet().await?);
-        Ok(Self::new(provider))
+        Self::mainnet_with_url(DEFAULT_RPC_URL).await
     }
 
     /// Creates a client with a custom RPC URL.
@@ -410,16 +417,14 @@ where
             .call()
             .await?;
 
-        let error = || anyhow::anyhow!("unable to convert u128 into Float");
-
-        let wad = T128::from_u128(1_000_000_000_000_000_000u128).ok_or_else(error)?;
-        let seconds_in_a_year = T128::from_u128(31_536_000).ok_or_else(error)?;
+        let wad: T128 = from_u128(WAD)?;
+        let seconds_in_a_year: T128 = from_u128(31_536_000)?;
         let one = T128::one();
 
-        let fee = T128::from_u128(market.fee).ok_or_else(error)? / wad;
-        let utilization = T128::from_u128(market.totalBorrowAssets).ok_or_else(error)?
-            / T128::from_u128(market.totalSupplyAssets).ok_or_else(error)?;
-        let rate = T128::from_u128(rate.to::<u128>()).ok_or_else(error)? / wad;
+        let fee = from_u128::<T128>(market.fee)? / wad;
+        let utilization = from_u128::<T128>(market.totalBorrowAssets)?
+            / from_u128::<T128>(market.totalSupplyAssets)?;
+        let rate = from_u128::<T128>(rate.to::<u128>())? / wad;
         let borrow_apy = (exp)(rate * seconds_in_a_year) - one;
         let supply_apy = borrow_apy * utilization * (one - fee);
 
@@ -443,8 +448,7 @@ where
 impl MetaClient<DynProvider> {
     /// Creates a client for mainnet.
     pub async fn mainnet() -> Result<Self, TransportError> {
-        let provider = DynProvider::new(super::mainnet().await?);
-        Ok(Self::new(provider))
+        Self::mainnet_with_url(DEFAULT_RPC_URL).await
     }
 
     /// Creates a client for mainnet.
@@ -487,8 +491,7 @@ where
             + Copy,
         F: FnOnce(T128) -> T128 + Copy,
     {
-        let error = || anyhow::anyhow!("unable to convert u128 into Float");
-        let wad = T128::from_u128(1_000_000_000_000_000_000u128).ok_or_else(error)?;
+        let wad: T128 = from_u128(WAD)?;
 
         let meta_morpho = IMetaMorpho::new(address, self.provider.clone());
         let (fee, supply_queue_len, total_assets, morpho_addr) = self

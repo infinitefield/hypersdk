@@ -21,6 +21,7 @@
 //! - [`Fill`]: User order fills
 //! - [`OrderUpdate`]: Order status changes
 //! - [`L2Book`]: Order book snapshots and deltas
+//! - [`L2`]: Order book snapshot, then updates
 //! - [`Bbo`]: Best bid and offer updates
 //! - [`UserEvent`]: Funding, liquidation, and non-user-cancel events
 //! - [`ActiveAssetData`]: User leverage and trade-size limits
@@ -88,20 +89,60 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error, ser::Se
 use serde_json::Value;
 use serde_with::{DisplayFromStr, serde_as};
 
-use crate::hypercore::{Chain, Cloid, OidOrCloid, SpotToken};
+use crate::hypercore::{Cloid, OidOrCloid, SpotToken};
 
 pub mod api;
 pub mod deploy;
+mod info;
+mod ledger;
+mod raw_json;
 pub(super) mod solidity;
+
+pub use info::{
+    BorrowLendBalance, BorrowLendHealth, BorrowLendInterest, BorrowLendReserveState,
+    BorrowLendTokenState, BorrowLendUserState, DelegatorDelta, DelegatorEvent, DelegatorReward,
+    DelegatorRewardSource, EvmContract, GrowthMode, LeadingVault, OutcomeMetaUpdate,
+    OutcomeTemplate, OutcomeTemplateRole, PerpAnnotation, PerpAssetMeta, PerpConciseAnnotation,
+    PerpMeta, Referral, ReferralRewardState, ReferralState, ReferralTokenState, ReferredBy,
+    ReferredUser, ReferrerState, RewardHistoryEntry, SimpleOpenOrder, SpotDeployState,
+    SpotDeployTokenState, SpotMeta, SpotPairMeta, SpotTokenMeta, SubAccountAllDexs,
+    ValidatorL1Vote, ValidatorStats, ValidatorSummary, VaultSummary, WebData2, WebData3,
+    WebData3PerpDexState, WebData3UserState, WithdrawalPhase,
+};
+pub use ledger::{
+    AssetSend, GasPayment, Hip3LiquidatorTransfer, LedgerEntry, LedgerLiquidation, LedgerUpdate,
+    LiquidatedPosition, SpotTransfer, VaultDelta, VaultWithdrawal,
+};
+pub use raw_json::RawJson;
 
 // Re-export important raw types for convenience
 pub use api::{
-    AbstractionMode, Action, ActionRequest, ApproveBuilderFee, GossipPriorityBid,
-    Hip3LiquidatorTransferAction, MultiSigAction, MultiSigPayload, OkResponse, Response,
-    TokenDelegateAction, TrailingStop, TrailingStopRetracement, TwapOrderParams,
+    AbstractionMode, Action, ActionRequest, ApproveBuilderFee, CDepositAction, CWithdrawAction,
+    GossipPriorityBid, Hip3LiquidatorTransferAction, MultiSigAction, MultiSigPayload, OkResponse,
+    Response, TokenDelegateAction, TrailingStop, TrailingStopRetracement, TwapOrderParams,
     UsdClassTransferAction, UserDexAbstractionAction, UserSetAbstractionAction, Withdraw3Action,
 };
-use api::{AgentSendAssetAction, SendAssetAction, SpotSendAction, UsdSendAction};
+
+/// Deserializes an enum tagged by `type`, keeping a `type` it does not know as raw JSON.
+///
+/// `known` is the derived deserializer of an enum declared with `#[serde(remote = "Self")]`.
+/// Only an unknown tag falls back to `unknown`: a known tag whose fields do not parse is an
+/// error, so a change to a modelled shape shows up instead of hiding in the fallback.
+fn deserialize_tagged_or_unknown<'de, D, T>(
+    deserializer: D,
+    known: fn(&mut serde_json::Deserializer<serde_json::de::StrRead<'_>>) -> serde_json::Result<T>,
+    unknown: fn(RawJson) -> T,
+) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = RawJson::deserialize(deserializer)?;
+    match known(&mut serde_json::Deserializer::from_str(raw.get())) {
+        Ok(parsed) => Ok(parsed),
+        Err(err) if err.to_string().starts_with("unknown variant") => Ok(unknown(raw)),
+        Err(err) => Err(D::Error::custom(err)),
+    }
+}
 
 fn decimal_from_json_value(value: &serde_json::Value) -> Result<Decimal, String> {
     match value {
@@ -158,11 +199,10 @@ where
     }
 }
 
-fn deserialize_fast_asset_ctxs<'de, D>(
-    deserializer: D,
-) -> Result<HashMap<String, FastAssetCtx>, D::Error>
+fn deserialize_base64_deflate_json<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
 {
     let encoded = String::deserialize(deserializer)?;
     let compressed = BASE64_STANDARD
@@ -174,6 +214,26 @@ where
         .read_to_string(&mut json)
         .map_err(serde::de::Error::custom)?;
     serde_json::from_str(&json).map_err(serde::de::Error::custom)
+}
+
+fn deserialize_l2_snapshot<'de, D>(deserializer: D) -> Result<L2Book, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let mut book = L2Book::deserialize(deserializer)?;
+    book.snapshot = true;
+    Ok(book)
+}
+
+fn deserialize_l2_update<'de, D>(deserializer: D) -> Result<L2Update, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match Value::deserialize(deserializer)? {
+        encoded @ Value::String(_) => deserialize_base64_deflate_json(encoded),
+        plain => serde_json::from_value(plain),
+    }
+    .map_err(serde::de::Error::custom)
 }
 
 /// Domain for Core mainnet EIP‑712 signing.
@@ -300,9 +360,27 @@ pub enum Outgoing {
 #[serde(rename_all = "camelCase")]
 pub enum PostRequest {
     /// An info request body, the same JSON that `/info` accepts.
-    Info(serde_json::Value),
+    Info(RawJson),
     /// A signed action, the same body that `/exchange` accepts.
     Action(Box<ActionRequest>),
+}
+
+/// Reply to a [`PostRequest::Info`], one level deeper than the HTTP response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostInfoResponse {
+    /// The info request type, e.g. `"l2Book"`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// What `/info` would have returned.
+    pub data: RawJson,
+}
+
+impl PostInfoResponse {
+    /// Parses [`Self::data`] as the response type of the request that was posted, e.g.
+    /// [`L2Book`] for an `l2Book` request.
+    pub fn parse<T: serde::de::DeserializeOwned>(&self) -> serde_json::Result<T> {
+        self.data.parse()
+    }
 }
 
 /// Server reply to an [`Outgoing::Post`], delivered as [`Incoming::Post`].
@@ -320,10 +398,7 @@ pub struct PostResponse {
 #[serde(rename_all = "camelCase")]
 pub enum PostResponsePayload {
     /// Response to a [`PostRequest::Info`].
-    ///
-    /// Note this is wrapped one level deeper than the HTTP response: the value is
-    /// `{"type": <the info request type>, "data": <what /info would have returned>}`.
-    Info(serde_json::Value),
+    Info(PostInfoResponse),
     /// Response to a [`PostRequest::Action`].
     Action(Response),
     /// The request failed. Mirrors the HTTP status code and description.
@@ -342,6 +417,7 @@ pub enum PostResponsePayload {
 /// | [`Bbo`](Self::Bbo) | [`Incoming::Bbo`] | Best bid and offer updates |
 /// | [`Trades`](Self::Trades) | [`Incoming::Trades`] | Real-time trades |
 /// | [`L2Book`](Self::L2Book) | [`Incoming::L2Book`] | Order book updates |
+/// | [`L2`](Self::L2) | [`Incoming::L2`] | Order book snapshot, then updates |
 /// | [`Candle`](Self::Candle) | [`Incoming::Candle`] | Candlestick (OHLCV) data |
 /// | [`AllMids`](Self::AllMids) | [`Incoming::AllMids`] | Mid prices for all markets |
 /// | [`FastAssetCtxs`](Self::FastAssetCtxs) | [`Incoming::FastAssetCtxs`] | Low-latency mark/mid price updates |
@@ -416,6 +492,18 @@ pub enum Subscription {
         /// remains the deeper, slower 20-level snapshot stream.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fast: bool,
+    },
+    /// Frontend-oriented order book feed (20-level snapshot, then updates every ~0.5s)
+    #[display("l2({coin})")]
+    L2 {
+        #[serde(rename = "c")]
+        coin: String,
+        /// Aggregate price levels to this many significant figures (valid: 2-5; `None` for full precision).
+        #[serde(default, rename = "s", skip_serializing_if = "Option::is_none")]
+        n_sig_figs: Option<u8>,
+        /// Further aggregation; only valid when `n_sig_figs` is `5` (values: 2 or 5).
+        #[serde(default, rename = "m", skip_serializing_if = "Option::is_none")]
+        mantissa: Option<u8>,
     },
     /// Real-time candlestick updates
     #[display("candle({coin}@{interval})")]
@@ -524,6 +612,7 @@ pub enum Subscription {
 /// - **SubscriptionResponse**: Confirmation of subscription/unsubscription
 /// - **Bbo**: Best bid and offer update
 /// - **L2Book**: Order book snapshot or delta
+/// - **L2**: Order book snapshot or update
 /// - **Candle**: Candlestick (OHLCV) update
 /// - **AllMids**: Mid prices for all markets
 /// - **Trades**: Trade events for a market
@@ -567,7 +656,7 @@ pub enum Subscription {
 /// # }
 /// ```
 #[derive(Clone, Serialize, Deserialize, Debug)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 #[serde(tag = "channel", content = "data")]
 pub enum Incoming {
     /// Confirmation of subscription/unsubscription
@@ -578,6 +667,8 @@ pub enum Incoming {
     Bbo(Bbo),
     /// Order book snapshot or delta
     L2Book(L2Book),
+    /// Order book snapshot or update
+    L2(L2),
     /// Candlestick update
     Candle(Candle),
     /// Mid prices for all markets
@@ -590,7 +681,6 @@ pub enum Incoming {
     /// Order status changes for a user
     OrderUpdates(Vec<OrderUpdate<WsBasicOrder>>),
     /// Fill events for a user
-    #[serde(rename_all = "camelCase")]
     UserFills {
         #[serde(default)]
         is_snapshot: bool,
@@ -620,7 +710,6 @@ pub enum Incoming {
     /// Asset contexts for every spot pair
     SpotAssetCtxs(Vec<WsSpotAssetCtx>),
     /// Historical orders for a user
-    #[serde(rename_all = "camelCase")]
     UserHistoricalOrders {
         #[serde(default)]
         is_snapshot: bool,
@@ -628,14 +717,12 @@ pub enum Incoming {
         order_history: Vec<OrderUpdate<BasicOrder>>,
     },
     /// Clearing house state for a user on a specific dex
-    #[serde(rename_all = "camelCase")]
     ClearinghouseState {
         dex: Option<String>,
         user: Address,
         clearinghouse_state: ClearinghouseState,
     },
     /// Clearing house state for a user on a all dexs
-    #[serde(rename_all = "camelCase")]
     AllDexsClearinghouseState {
         user: Address,
         clearinghouse_states: Vec<(String, ClearinghouseState)>,
@@ -647,41 +734,35 @@ pub enum Incoming {
         orders: Vec<OpenOrder>,
     },
     /// Spot state update
-    #[serde(rename_all = "camelCase")]
     SpotState {
         user: Address,
         spot_state: SpotState,
     },
     /// User notification
     Notification { notification: String },
-    /// Frontend aggregate user snapshot v3 (dynamic schema)
-    WebData3 {
-        #[serde(flatten)]
-        data: serde_json::Value,
-    },
+    /// Aggregate account snapshot for the frontend.
+    WebData3(WebData3),
     /// Active TWAP order states
-    #[serde(rename_all = "camelCase")]
     TwapStates {
         dex: Option<String>,
         user: Address,
-        states: Vec<(u64, serde_json::Value)>,
+        /// Active TWAP orders by TWAP ID.
+        states: Vec<(u64, TwapState)>,
     },
     /// Real-time user funding updates
-    #[serde(rename_all = "camelCase")]
     UserFundings {
         #[serde(default)]
         is_snapshot: bool,
         user: Address,
-        fundings: Vec<UserFundingEntry>,
+        fundings: Vec<UserFunding>,
     },
     /// Non-funding ledger updates
-    #[serde(rename_all = "camelCase")]
     UserNonFundingLedgerUpdates {
         #[serde(default)]
         is_snapshot: bool,
         user: Address,
         #[serde(alias = "nonFundingLedgerUpdates")]
-        updates: Vec<serde_json::Value>,
+        updates: Vec<LedgerEntry>,
     },
     /// Asset contexts across all DEXs
     AllDexsAssetCtxs {
@@ -692,10 +773,11 @@ pub enum Incoming {
     /// Hyperliquid sends this channel as base64-encoded raw-DEFLATE JSON. The SDK
     /// decodes it before exposing the map.
     FastAssetCtxs(
-        #[serde(deserialize_with = "deserialize_fast_asset_ctxs")] HashMap<String, FastAssetCtx>,
+        #[serde(deserialize_with = "deserialize_base64_deflate_json")]
+        HashMap<String, FastAssetCtx>,
     ),
-    /// Outcome market metadata updates
-    OutcomeMetaUpdates(serde_json::Value),
+    /// Outcome markets created and settled.
+    OutcomeMetaUpdates(Vec<OutcomeMetaUpdate>),
     /// The server rejected a request, most often a subscription it no longer supports.
     ///
     /// Carries the offending request echoed back. Without this variant a removed
@@ -1078,23 +1160,10 @@ impl std::str::FromStr for CandleInterval {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "1m" => Ok(Self::OneMinute),
-            "3m" => Ok(Self::ThreeMinutes),
-            "5m" => Ok(Self::FiveMinutes),
-            "15m" => Ok(Self::FifteenMinutes),
-            "30m" => Ok(Self::ThirtyMinutes),
-            "1h" => Ok(Self::OneHour),
-            "2h" => Ok(Self::TwoHours),
-            "4h" => Ok(Self::FourHours),
-            "8h" => Ok(Self::EightHours),
-            "12h" => Ok(Self::TwelveHours),
-            "1d" => Ok(Self::OneDay),
-            "3d" => Ok(Self::ThreeDays),
-            "1w" => Ok(Self::OneWeek),
-            "1M" => Ok(Self::OneMonth),
-            _ => anyhow::bail!("Invalid candle interval: {}", s),
-        }
+        use serde::de::{IntoDeserializer, value::Error};
+
+        Self::deserialize(IntoDeserializer::<Error>::into_deserializer(s))
+            .map_err(|_| anyhow::anyhow!("Invalid candle interval: {}", s))
     }
 }
 
@@ -1250,84 +1319,186 @@ impl L2Book {
         let ask = self.best_ask()?;
         Some(ask.px - bid.px)
     }
+
+    /// Applies an update from the `l2` subscription.
+    ///
+    /// Updates not newer than the book are ignored. The first update after a snapshot can
+    /// carry the snapshot's time, and the snapshot already includes its changes. Levels the
+    /// update inserts or replaces get `n = 0`, since updates carry no order count.
+    ///
+    /// Returns an error, leaving the book unchanged, if the update is for another coin or
+    /// removes a level the book does not have. The second case means the book is out of
+    /// sync, so resubscribe to get a new snapshot.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use hypersdk::hypercore::types::{L2, L2Book};
+    ///
+    /// # fn handle(book: &mut Option<L2Book>, msg: L2) -> anyhow::Result<()> {
+    /// match msg {
+    ///     L2::Snapshot(snapshot) => *book = Some(snapshot),
+    ///     L2::Update(update) => {
+    ///         if let Some(book) = book {
+    ///             book.apply(&update)?;
+    ///         }
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn apply(&mut self, update: &L2Update) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            update.coin == self.coin,
+            "l2 update for {} applied to the {} book",
+            update.coin,
+            self.coin
+        );
+        if update.time <= self.time {
+            return Ok(());
+        }
+        for (levels, removed) in self.levels.iter().zip(&update.removed) {
+            anyhow::ensure!(
+                removed.iter().all(|&index| index < levels.len()),
+                "l2 update removes {removed:?} from a side with {} levels",
+                levels.len()
+            );
+        }
+        for ((levels, removed), upserts) in self
+            .levels
+            .iter_mut()
+            .zip(&update.removed)
+            .zip(&update.levels)
+        {
+            let mut index = 0;
+            levels.retain(|_| {
+                let keep = !removed.contains(&index);
+                index += 1;
+                keep
+            });
+            for upsert in upserts {
+                let level = BookLevel {
+                    px: upsert.px,
+                    sz: upsert.sz,
+                    n: 0,
+                };
+                match levels.iter_mut().find(|existing| existing.px == upsert.px) {
+                    Some(existing) => *existing = level,
+                    None => levels.push(level),
+                }
+            }
+        }
+        let [bids, asks] = &mut self.levels;
+        bids.sort_unstable_by_key(|level| std::cmp::Reverse(level.px));
+        asks.sort_unstable_by_key(|level| level.px);
+        self.time = update.time;
+        Ok(())
+    }
+}
+
+/// Order book message from the `l2` subscription.
+///
+/// The first message is a snapshot. Later messages are updates to apply to it with
+/// [`L2Book::apply`].
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub enum L2 {
+    /// Full book
+    #[serde(rename = "s")]
+    Snapshot(#[serde(deserialize_with = "deserialize_l2_snapshot")] L2Book),
+    /// Changes since the previous message
+    ///
+    /// Hyperliquid sends an update either as base64-encoded raw-DEFLATE JSON under `c` or as
+    /// plain JSON under `u`. The SDK decodes both.
+    #[serde(rename = "u", alias = "c")]
+    Update(#[serde(deserialize_with = "deserialize_l2_update")] L2Update),
+}
+
+/// Order book update from the `l2` subscription, applied with [`L2Book::apply`].
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct L2Update {
+    /// Market symbol
+    #[serde(rename = "c")]
+    pub coin: String,
+    /// Timestamp in milliseconds
+    #[serde(rename = "t")]
+    pub time: u64,
+    /// [bids, asks] indices into the previous book, all dropped at once before `levels` is applied
+    #[serde(rename = "r")]
+    pub removed: [Vec<usize>; 2],
+    /// [bids, asks] levels to insert or replace by price, after which each side is re-sorted
+    #[serde(rename = "l")]
+    pub levels: [Vec<L2Level>; 2],
+}
+
+/// Price level in an [`L2Update`].
+#[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub struct L2Level {
+    /// Price level
+    #[serde(rename = "p")]
+    pub px: Decimal,
+    /// Total size at this level
+    #[serde(rename = "s")]
+    pub sz: Decimal,
 }
 
 /// Direction of a user fill.
 ///
 /// These values are serialized and deserialized using Hyperliquid's wire strings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, derive_more::Display)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FillDirection {
     /// Opening a long position.
     #[serde(rename = "Open Long")]
-    #[display("Open Long")]
     OpenLong,
     /// Opening a short position.
     #[serde(rename = "Open Short")]
-    #[display("Open Short")]
     OpenShort,
     /// Closing a long position.
     #[serde(rename = "Close Long")]
-    #[display("Close Long")]
     CloseLong,
     /// Closing a short position.
     #[serde(rename = "Close Short")]
-    #[display("Close Short")]
     CloseShort,
     /// Flipping from long to short.
     #[serde(rename = "Long > Short")]
-    #[display("Long > Short")]
     LongToShort,
     /// Flipping from short to long.
     #[serde(rename = "Short > Long")]
-    #[display("Short > Long")]
     ShortToLong,
     /// Cross-margin long liquidation.
     #[serde(rename = "Liquidated Cross Long")]
-    #[display("Liquidated Cross Long")]
     LiquidatedCrossLong,
     /// Cross-margin short liquidation.
     #[serde(rename = "Liquidated Cross Short")]
-    #[display("Liquidated Cross Short")]
     LiquidatedCrossShort,
     /// Isolated-margin long liquidation.
     #[serde(rename = "Liquidated Isolated Long")]
-    #[display("Liquidated Isolated Long")]
     LiquidatedIsolatedLong,
     /// Isolated-margin short liquidation.
     #[serde(rename = "Liquidated Isolated Short")]
-    #[display("Liquidated Isolated Short")]
     LiquidatedIsolatedShort,
     /// Auto-deleveraging event.
     #[serde(rename = "Auto-Deleveraging")]
-    #[display("Auto-Deleveraging")]
     AutoDeleveraging,
     /// Partial borrow liquidation.
     #[serde(rename = "Partial Borrow Liquidation")]
-    #[display("Partial Borrow Liquidation")]
     PartialBorrowLiquidation,
     /// Backstop borrow liquidation.
     #[serde(rename = "Backstop Borrow Liquidation")]
-    #[display("Backstop Borrow Liquidation")]
     BackstopBorrowLiquidation,
     /// Settlement.
     #[serde(rename = "Settlement")]
-    #[display("Settlement")]
     Settlement,
     /// Net child vault position change.
     #[serde(rename = "Net Child Vaults")]
-    #[display("Net Child Vaults")]
     NetChildVaults,
     /// Spot buy.
     #[serde(rename = "Buy")]
-    #[display("Buy")]
     Buy,
     /// Spot sell.
     #[serde(rename = "Sell")]
-    #[display("Sell")]
     Sell,
     /// Automatic spot dust conversion.
     #[serde(rename = "Spot Dust Conversion")]
-    #[display("Spot Dust Conversion")]
     SpotDustConversion,
 }
 
@@ -1355,6 +1526,12 @@ impl FillDirection {
             Self::Sell => "Sell",
             Self::SpotDustConversion => "Spot Dust Conversion",
         }
+    }
+}
+
+impl fmt::Display for FillDirection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -1455,16 +1632,21 @@ impl Fill {
         self.px * self.sz
     }
 
-    /// Returns true if this fill opened a position (closed_pnl is zero).
+    /// Returns true if this fill opened a position. The inverse of [`is_closing`](Self::is_closing).
     #[must_use]
     pub fn is_opening(&self) -> bool {
-        self.closed_pnl.is_zero()
+        !self.is_closing()
     }
 
-    /// Returns true if this fill closed a position (closed_pnl is non-zero).
+    /// Returns true if this fill closed a position.
+    ///
+    /// A close at the entry price has a closed_pnl of zero, so the direction is checked first.
     #[must_use]
     pub fn is_closing(&self) -> bool {
-        !self.closed_pnl.is_zero()
+        matches!(
+            self.dir,
+            FillDirection::CloseLong | FillDirection::CloseShort
+        ) || !self.closed_pnl.is_zero()
     }
 
     /// Returns true if this was a maker fill (added liquidity).
@@ -1511,10 +1693,10 @@ pub enum UserEvent {
         non_user_cancel: Vec<NonUserCancel>,
     },
     /// Unknown user event payload (forward-compatible fallback).
-    Unknown(serde_json::Value),
+    Unknown(RawJson),
 }
 
-/// Funding payment event in `userEvents`.
+/// Funding payment event in `userEvents` and `userFundings`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserFunding {
@@ -1530,7 +1712,6 @@ pub struct UserFunding {
 
 /// Liquidation event in `userEvents`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub struct UserLiquidation {
     pub lid: u64,
     pub liquidator: Address,
@@ -1663,7 +1844,11 @@ pub struct TwapState {
 pub struct TwapHistory {
     pub state: TwapState,
     pub status: TwapHistoryStatus,
+    /// Unix time in seconds, unlike `state.timestamp`, which is in milliseconds.
     pub time: u64,
+    /// ID of the TWAP order. Sent by `twapHistory`, not by the `userTwapHistory` feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twap_id: Option<u64>,
 }
 
 /// `userTwapHistory` feed payload.
@@ -1681,7 +1866,6 @@ pub struct UserTwapHistory {
 ///
 /// Basic information needed for creating or updating an order.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde_as]
 #[serde(rename_all = "camelCase")]
 pub struct BasicOrder {
     /// Unix timestamp (ms) when the order was placed.
@@ -1727,7 +1911,6 @@ pub struct BasicOrder {
 /// omitting placement-specific fields such as `order_type`, `tif`, and `reduce_only`,
 /// as these are not relevant for tracking existing order state via WebSockets.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde_as]
 #[serde(rename_all = "camelCase")]
 pub struct WsBasicOrder {
     /// Unix timestamp (ms) when the order was placed.
@@ -1749,7 +1932,6 @@ pub struct WsBasicOrder {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde_as]
 #[serde(rename_all = "camelCase")]
 pub struct OpenOrder {
     #[serde(flatten)]
@@ -1767,14 +1949,15 @@ pub struct OpenOrder {
 ///
 /// # Fields
 ///
-/// - `liquidated_user`: Address of the user being liquidated
+/// - `liquidated_user`: Address of the user being liquidated, absent on some older fills
 /// - `mark_px`: Mark price at liquidation
 /// - `method`: Liquidation method used
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Liquidation {
-    /// Address of liquidated user
-    pub liquidated_user: String,
+    /// Address of liquidated user. Some historical fills omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liquidated_user: Option<Address>,
     /// Mark price at liquidation
     pub mark_px: Decimal,
     /// Liquidation method
@@ -1840,7 +2023,6 @@ pub enum OrderType {
 /// let standard_tif = TimeInForce::Gtc;
 /// ```
 #[derive(Debug, Deserialize, Clone, Copy, Serialize)]
-#[serde(rename = "PascalCase")]
 pub enum TimeInForce {
     /// Add Liquidity Only - maker-only order
     Alo,
@@ -2098,37 +2280,6 @@ pub struct UsdSend {
     pub time: u64,
 }
 
-impl UsdSend {
-    /// Converts this into a signable `UsdSendAction`.
-    ///
-    /// # Parameters
-    ///
-    /// - `signature_chain_id`: The chain ID for signature verification (e.g., [`super::ARBITRUM_MAINNET_CHAIN_ID`])
-    /// - `chain`: Whether this is mainnet or testnet
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let send = UsdSend {
-    ///     destination: "0x1234...".parse()?,
-    ///     amount: dec!(100),
-    ///     time: chrono::Utc::now().timestamp_millis() as u64,
-    /// };
-    ///
-    /// let action = send.into_action(ARBITRUM_MAINNET_CHAIN_ID, Chain::Mainnet);
-    /// ```
-    #[must_use]
-    pub fn into_action(self, chain: Chain) -> UsdSendAction {
-        UsdSendAction {
-            signature_chain_id: chain.arbitrum_id().to_owned(),
-            hyperliquid_chain: chain,
-            destination: self.destination,
-            amount: self.amount,
-            time: self.time,
-        }
-    }
-}
-
 /// Send spot tokens (inner data).
 ///
 /// This is the core data structure for a spot token transfer. To create a signable action,
@@ -2145,39 +2296,6 @@ pub struct SpotSend {
     pub amount: Decimal,
     /// Current time, should match the nonce
     pub time: u64,
-}
-
-impl SpotSend {
-    /// Converts this into a signable `SpotSendAction`.
-    ///
-    /// # Parameters
-    ///
-    /// - `signature_chain_id`: The chain ID for signature verification (e.g., [`super::ARBITRUM_MAINNET_CHAIN_ID`])
-    /// - `chain`: Whether this is mainnet or testnet
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let send = SpotSend {
-    ///     destination: "0x1234...".parse()?,
-    ///     token: SendToken(purr_token),
-    ///     amount: dec!(1000),
-    ///     time: chrono::Utc::now().timestamp_millis() as u64,
-    /// };
-    ///
-    /// let action = send.into_action(ARBITRUM_MAINNET_CHAIN_ID, Chain::Mainnet);
-    /// ```
-    #[must_use]
-    pub fn into_action(self, chain: Chain) -> SpotSendAction {
-        SpotSendAction {
-            signature_chain_id: chain.arbitrum_id().to_owned(),
-            hyperliquid_chain: chain,
-            destination: self.destination,
-            token: self.token.to_string(),
-            amount: self.amount,
-            time: self.time,
-        }
-    }
 }
 
 /// Asset target for transfers.
@@ -2234,45 +2352,6 @@ pub struct SendAsset {
     pub nonce: u64,
 }
 
-impl SendAsset {
-    /// Converts this into a signable `SendAssetAction`.
-    ///
-    /// # Parameters
-    ///
-    /// - `signature_chain_id`: The chain ID for signature verification (e.g., [`super::ARBITRUM_MAINNET_CHAIN_ID`])
-    /// - `chain`: Whether this is mainnet or testnet
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// let send = SendAsset {
-    ///     destination: "0x1234...".parse()?,
-    ///     source_dex: String::new(),
-    ///     destination_dex: String::new(),
-    ///     token: SendToken(token),
-    ///     amount: dec!(500),
-    ///     from_sub_account: String::new(),
-    ///     nonce: 12345,
-    /// };
-    ///
-    /// let action = send.into_action(ARBITRUM_MAINNET_CHAIN_ID, Chain::Mainnet);
-    /// ```
-    #[must_use]
-    pub fn into_action(self, chain: Chain) -> SendAssetAction {
-        SendAssetAction {
-            signature_chain_id: chain.arbitrum_id().to_owned(),
-            hyperliquid_chain: chain,
-            destination: self.destination,
-            source_dex: self.source_dex.to_string(),
-            destination_dex: self.destination_dex.to_string(),
-            token: self.token.to_string(),
-            amount: self.amount,
-            from_sub_account: self.from_sub_account,
-            nonce: self.nonce,
-        }
-    }
-}
-
 /// Agent-signed variant of [`SendAsset`] (inner data).
 ///
 /// Similar to [`SendAsset`] but signed by an agent (API wallet) using L1-action
@@ -2300,22 +2379,6 @@ pub struct AgentSendAsset {
     pub from_sub_account: String,
     /// Request nonce (timestamp in ms); must match the outer request nonce.
     pub nonce: u64,
-}
-
-impl AgentSendAsset {
-    /// Converts this into a signable [`AgentSendAssetAction`].
-    #[must_use]
-    pub fn into_action(self) -> AgentSendAssetAction {
-        AgentSendAssetAction {
-            destination: self.destination,
-            source_dex: self.source_dex.to_string(),
-            destination_dex: self.destination_dex.to_string(),
-            token: self.token.to_string(),
-            amount: self.amount,
-            from_sub_account: self.from_sub_account,
-            nonce: self.nonce,
-        }
-    }
 }
 
 /// Response to an order insertion.
@@ -2510,8 +2573,8 @@ pub struct Builder {
     /// Builder address.
     #[serde(rename = "b")]
     #[serde(
-        serialize_with = "crate::hypercore::utils::serialize_address_as_hex",
-        deserialize_with = "crate::hypercore::utils::deserialize_address_from_hex"
+        serialize_with = "crate::hypercore::utils::serialize_lower_hex",
+        deserialize_with = "crate::hypercore::utils::deserialize_from_str"
     )]
     pub builder_address: Address,
     /// Builder fee in tenths of basis points.
@@ -2575,7 +2638,6 @@ impl<'de> Deserialize<'de> for OrderGrouping {
 /// orders in a single request.
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-#[serde_as]
 pub struct OrderRequest {
     /// Asset index identifying the trading pair.
     #[serde(rename = "a")]
@@ -2603,8 +2665,8 @@ pub struct OrderRequest {
     /// to match the server's hashing behavior (consistent with the Python SDK).
     #[serde(rename = "c")]
     #[serde(
-        serialize_with = "super::utils::serialize_cloid_option",
-        deserialize_with = "super::utils::deserialize_cloid_option",
+        serialize_with = "super::utils::serialize_lower_hex",
+        deserialize_with = "super::utils::deserialize_from_str",
         skip_serializing_if = "super::utils::is_cloid_zero",
         default
     )]
@@ -2905,9 +2967,11 @@ impl PositionData {
 pub enum LeverageType {
     /// Cross-margin mode (shared margin across positions)
     #[display("cross")]
+    #[serde(alias = "Cross")]
     Cross,
     /// Isolated-margin mode (dedicated margin per position)
     #[display("isolated")]
+    #[serde(alias = "Isolated")]
     Isolated,
 }
 
@@ -3210,9 +3274,9 @@ pub struct UserBalance {
 #[serde(rename_all = "camelCase")]
 pub struct UserFees {
     /// Daily user volume breakdown by date.
-    pub daily_user_vlm: serde_json::Value,
+    pub daily_user_vlm: Vec<DailyUserVolume>,
     /// Fee schedule details.
-    pub fee_schedule: serde_json::Value,
+    pub fee_schedule: FeeSchedule,
     /// Effective perpetual maker fee rate.
     #[serde(rename = "userAddRate")]
     pub maker_rate: Decimal,
@@ -3228,20 +3292,103 @@ pub struct UserFees {
     /// Active referral discount applied to the user.
     pub active_referral_discount: Decimal,
     /// Whether the user is in a fee trial period.
+    ///
+    /// Kept raw: it has been `null` for every account observed, so its shape is unknown.
     #[serde(default)]
-    pub trial: Option<serde_json::Value>,
+    pub trial: Option<RawJson>,
     /// Link to staking discount.
     #[serde(default)]
-    pub staking_link: Option<serde_json::Value>,
+    pub staking_link: Option<StakingLink>,
     /// Active staking discount.
     #[serde(default)]
-    pub active_staking_discount: Option<serde_json::Value>,
+    pub active_staking_discount: Option<StakingDiscountTier>,
     /// Fee trial escrow.
     #[serde(default)]
     pub fee_trial_escrow: Option<String>,
     /// Next trial available timestamp.
     #[serde(default)]
     pub next_trial_available_timestamp: Option<u64>,
+}
+
+/// A user's volume on one day, in [`UserFees`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyUserVolume {
+    /// Day as `YYYY-MM-DD`.
+    pub date: String,
+    /// The user's taker volume.
+    pub user_cross: Decimal,
+    /// The user's maker volume.
+    pub user_add: Decimal,
+    /// Total exchange volume.
+    pub exchange: Decimal,
+}
+
+/// The exchange's fee schedule, in [`UserFees`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeeSchedule {
+    /// Base perp taker rate.
+    pub cross: Decimal,
+    /// Base perp maker rate.
+    pub add: Decimal,
+    /// Base spot taker rate.
+    pub spot_cross: Decimal,
+    /// Base spot maker rate.
+    pub spot_add: Decimal,
+    pub tiers: FeeTiers,
+    pub referral_discount: Decimal,
+    pub staking_discount_tiers: Vec<StakingDiscountTier>,
+}
+
+/// Volume and maker tiers of a [`FeeSchedule`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeeTiers {
+    pub vip: Vec<VipFeeTier>,
+    pub mm: Vec<MakerFeeTier>,
+}
+
+/// A fee tier reached by volume.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VipFeeTier {
+    /// 14-day volume from which the tier applies.
+    pub ntl_cutoff: Decimal,
+    pub cross: Decimal,
+    pub add: Decimal,
+    pub spot_cross: Decimal,
+    pub spot_add: Decimal,
+}
+
+/// A maker rebate tier reached by share of exchange maker volume.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MakerFeeTier {
+    pub maker_fraction_cutoff: Decimal,
+    pub add: Decimal,
+}
+
+/// A fee discount reached by staking.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StakingDiscountTier {
+    /// Stake, in basis points of the HYPE max supply, from which the tier applies.
+    pub bps_of_max_supply: Decimal,
+    pub discount: Decimal,
+}
+
+/// The account a user's staking is linked with for fee discounts, in [`UserFees`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum StakingLink {
+    /// The user trades, and its discount comes from `staking_user`'s stake.
+    TradingUser { staking_user: Address },
+    /// The user stakes, and its stake discounts `trading_user`'s fees.
+    StakingUser { trading_user: Address },
 }
 
 /// User rate limit information.
@@ -3261,9 +3408,10 @@ pub struct UserRateLimit {
 pub struct ExchangeStatus {
     /// Server time in milliseconds.
     pub time: u64,
-    /// Set while the exchange is in a degraded or restricted mode.
+    /// Set while the exchange is in a degraded or restricted mode. Kept raw: it has been
+    /// `null` whenever observed, so its shape is unknown.
     #[serde(default)]
-    pub special_statuses: Option<serde_json::Value>,
+    pub special_statuses: Option<RawJson>,
 }
 
 /// Whether an account has accepted terms and is allowed to trade, from `legalCheck`.
@@ -3424,7 +3572,7 @@ pub struct DelegatorSummary {
 }
 
 /// Perp deploy auction status.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeployAuctionStatus {
     pub start_time_seconds: u64,
@@ -3441,8 +3589,9 @@ pub struct PerpDexLimits {
     pub total_oi_cap: Option<Decimal>,
     pub oi_sz_cap_per_perp: Option<Decimal>,
     pub max_transfer_ntl: Option<Decimal>,
+    /// Open interest cap by coin.
     #[serde(default)]
-    pub coin_to_oi_cap: Option<serde_json::Value>,
+    pub coin_to_oi_cap: Option<Vec<(String, Decimal)>>,
 }
 
 /// HIP-3 DEX status.
@@ -3575,7 +3724,7 @@ pub enum SubDeployerPermission {
     },
     /// Any other shape, including a `hip3Star` object with extra fields, kept as raw JSON so
     /// nothing is dropped.
-    Other(Value),
+    Other(RawJson),
 }
 
 impl fmt::Display for SubDeployerPermission {
@@ -3603,7 +3752,7 @@ impl<'de> Deserialize<'de> for SubDeployerPermission {
         Ok(match (value, hip3_star) {
             (Value::String(action), _) => Self::PerpDeploy(action),
             (_, Some(action)) => Self::Hip3Star { action },
-            (value, None) => Self::Other(value),
+            (value, None) => Self::Other(value.to_string().parse().map_err(D::Error::custom)?),
         })
     }
 }
@@ -3636,7 +3785,7 @@ impl From<String> for SubDeployerPermission {
 
 /// A user's state on every HIP-3\* venue that has approved them, from the `userStarState`
 /// info request. HIP-3\* venues are testnet-only.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserStarState {
     /// One entry per venue that has approved the user, including venues that have since
@@ -3713,19 +3862,46 @@ pub struct TokenDetails {
     #[serde(default)]
     pub prev_day_px: Option<Decimal>,
     #[serde(default)]
-    pub genesis: Option<serde_json::Value>,
+    pub genesis: Option<TokenGenesis>,
     #[serde(default)]
     pub deployer: Option<Address>,
+    /// Gas paid in the deploy auction, in HYPE.
     #[serde(default)]
-    pub deploy_gas: Option<u64>,
+    pub deploy_gas: Option<Decimal>,
+    /// Deploy time as the exchange sends it.
     #[serde(default)]
-    pub deploy_time: Option<u64>,
+    pub deploy_time: Option<DeployTime>,
     #[serde(default)]
     pub seeded_usdc: Option<Decimal>,
     #[serde(default)]
-    pub future_emissions: Option<serde_json::Value>,
+    pub future_emissions: Option<Decimal>,
+    /// Balances left out of the circulating supply, such as burn addresses.
     #[serde(default)]
-    pub non_circulating_user_balances: Option<serde_json::Value>,
+    pub non_circulating_user_balances: Option<Vec<(Address, Decimal)>>,
+}
+
+/// Genesis balances of a token, in [`TokenDetails`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenGenesis {
+    pub user_balances: Vec<(Address, Decimal)>,
+    /// Balances given to holders of existing tokens, by token index.
+    pub existing_token_balances: Vec<(u32, Decimal)>,
+    #[serde(default)]
+    pub blacklist_users: Vec<Address>,
+}
+
+/// Deploy time of a token in [`TokenDetails`].
+///
+/// The exchange sends a timestamp string. An integer is still accepted, as it was while the
+/// field was a `u64`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum DeployTime {
+    /// ISO 8601 UTC timestamp without an offset (e.g. `2025-01-27T16:54:50.747772155`).
+    Timestamp(String),
+    /// Integer timestamp, passed through as received.
+    Integer(u64),
 }
 
 impl UserBalance {
@@ -4003,7 +4179,6 @@ pub struct GossipPrioritySlot {
 pub struct GossipPriorityAuctionStatus {
     /// Previous-cycle winners' signer addresses (index = slot id), or `None` if
     /// there was no winner for that slot last cycle.
-    #[allow(dead_code)]
     pub prev_winners: Vec<Option<String>>,
     /// Current Dutch auction parameters for all 5 slots (slot id = array index).
     pub slots: Vec<GossipPrioritySlot>,
@@ -4019,10 +4194,7 @@ impl std::ops::Deref for GossipPriorityAuctionStatus {
 
 // Deserializes [[winners], [slots]] → GossipPriorityAuctionStatus.
 #[derive(Deserialize)]
-struct RawGossipPriorityAuctionStatus(
-    #[allow(dead_code)] Vec<Option<String>>,
-    Vec<GossipPrioritySlot>,
-);
+struct RawGossipPriorityAuctionStatus(Vec<Option<String>>, Vec<GossipPrioritySlot>);
 
 impl From<RawGossipPriorityAuctionStatus> for GossipPriorityAuctionStatus {
     fn from(raw: RawGossipPriorityAuctionStatus) -> Self {
@@ -4034,7 +4206,7 @@ impl From<RawGossipPriorityAuctionStatus> for GossipPriorityAuctionStatus {
 }
 
 /// Vault relationship type.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultRelationship {
     /// Type of relationship
@@ -4048,12 +4220,16 @@ pub struct VaultRelationship {
 pub enum VaultRelationshipType {
     /// Normal vault relationship
     Normal,
+    /// Parent vault with child vaults (e.g. HLP)
+    Parent,
+    /// Child vault of a parent vault
+    Child,
 }
 
 /// Vault portfolio data for a specific time period.
 ///
 /// Contains historical account value and PnL data.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultPortfolio {
     /// Historical account values as (timestamp_ms, value) pairs
@@ -4199,15 +4375,14 @@ pub struct SpotState {
 ///
 /// Represents an EIP‑712 signature split into its components.
 #[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde_as]
 pub struct Signature {
     #[serde(
-        serialize_with = "super::utils::serialize_as_hex",
+        serialize_with = "super::utils::serialize_lower_hex",
         deserialize_with = "super::utils::deserialize_from_hex"
     )]
     pub r: U256,
     #[serde(
-        serialize_with = "super::utils::serialize_as_hex",
+        serialize_with = "super::utils::serialize_lower_hex",
         deserialize_with = "super::utils::deserialize_from_hex"
     )]
     pub s: U256,
@@ -4322,7 +4497,7 @@ pub struct CandleSnapshotRequest {
 ///
 /// Used for querying various types of information from the API.
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 #[serde(tag = "type")]
 #[cfg(feature = "http")]
 pub(super) enum InfoRequest {
@@ -4342,16 +4517,15 @@ pub(super) enum InfoRequest {
     },
     UserFills {
         user: Address,
-        #[serde(rename = "aggregateByTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         aggregate_by_time: Option<bool>,
     },
     UserFillsByTime {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
-        #[serde(rename = "aggregateByTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         aggregate_by_time: Option<bool>,
     },
     OrderStatus {
@@ -4382,14 +4556,12 @@ pub(super) enum InfoRequest {
     },
     FundingHistory {
         coin: String,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
     },
     /// Retrieve details for a vault.
     VaultDetails {
-        #[serde(rename = "vaultAddress")]
         vault_address: Address,
         #[serde(skip_serializing_if = "Option::is_none")]
         user: Option<Address>,
@@ -4442,17 +4614,15 @@ pub(super) enum InfoRequest {
     /// User's funding history.
     UserFunding {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
     },
     /// User's non-funding ledger updates.
     UserNonFundingLedgerUpdates {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
     },
     /// Predicted funding rates for all coins.
@@ -4499,7 +4669,6 @@ pub(super) enum InfoRequest {
     SpotPairDeployAuctionStatus,
     /// Detailed token info by tokenId.
     TokenDetails {
-        #[serde(rename = "tokenId")]
         token_id: String,
     },
     /// Settled outcome market result.
@@ -4551,7 +4720,7 @@ pub(super) enum InfoRequest {
     /// L2 order book snapshot.
     L2Book {
         coin: String,
-        #[serde(rename = "nSigFigs", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         n_sig_figs: Option<u8>,
         #[serde(skip_serializing_if = "Option::is_none")]
         mantissa: Option<u8>,
@@ -4584,9 +4753,6 @@ pub(super) enum InfoRequest {
     LegalCheck {
         user: Address,
     },
-    /// Accounts currently eligible for liquidation.
-    /// This request currently returns HTTP 422 on mainnet and testnet.
-    Liquidatable,
     /// One margin table by id, giving its tiers and max leverage.
     MarginTable {
         id: u32,
@@ -4615,19 +4781,17 @@ pub(super) enum InfoRequest {
     /// A user's accrued borrow/lend interest.
     UserBorrowLendInterest {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
     },
     /// A user's TWAP slice fills within a time range.
     UserTwapSliceFillsByTime {
         user: Address,
-        #[serde(rename = "startTime")]
         start_time: u64,
-        #[serde(rename = "endTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         end_time: Option<u64>,
-        #[serde(rename = "aggregateByTime", skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         aggregate_by_time: Option<bool>,
     },
     /// Pending validator votes on L1 actions.
@@ -4693,51 +4857,19 @@ mod tests {
     }
 
     #[test]
-    fn test_signature_from_str_with_0x_prefix() {
-        let hex_sig = "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1b";
-        let sig: Signature = hex_sig.parse().unwrap();
-
-        assert_eq!(
-            sig.r,
-            U256::from_str_radix(
-                "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-                16
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            sig.s,
-            U256::from_str_radix(
-                "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-                16
-            )
-            .unwrap()
-        );
-        assert_eq!(sig.v, 27);
-    }
-
-    #[test]
-    fn test_signature_from_str_without_0x_prefix() {
+    fn test_signature_from_str_with_and_without_0x_prefix() {
         let hex_sig = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1b";
-        let sig: Signature = hex_sig.parse().unwrap();
-
-        assert_eq!(
-            sig.r,
-            U256::from_str_radix(
-                "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-                16
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            sig.s,
-            U256::from_str_radix(
-                "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
-                16
-            )
-            .unwrap()
-        );
-        assert_eq!(sig.v, 27);
+        let half = U256::from_str_radix(
+            "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+            16,
+        )
+        .unwrap();
+        for input in [format!("0x{hex_sig}"), hex_sig.to_string()] {
+            let sig: Signature = input.parse().unwrap();
+            assert_eq!(sig.r, half);
+            assert_eq!(sig.s, half);
+            assert_eq!(sig.v, 27);
+        }
     }
 
     #[test]
@@ -4867,6 +4999,228 @@ mod tests {
     }
 
     #[test]
+    fn test_l2_subscription() {
+        let plain = Subscription::L2 {
+            coin: "BTC".to_string(),
+            n_sig_figs: None,
+            mantissa: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::json!({ "type": "l2", "c": "BTC" })
+        );
+
+        let aggregated = Subscription::L2 {
+            coin: "BTC".to_string(),
+            n_sig_figs: Some(5),
+            mantissa: Some(2),
+        };
+        let json = serde_json::to_value(&aggregated).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "type": "l2", "c": "BTC", "s": 5, "m": 2 })
+        );
+        let deserialized: Subscription = serde_json::from_value(json).unwrap();
+        assert_eq!(aggregated, deserialized);
+    }
+
+    #[test]
+    fn test_incoming_l2_snapshot() {
+        let json = r#"{
+            "channel":"l2",
+            "data":{"s":{"coin":"BTC","time":1794819182060,"levels":[
+                [{"px":"64495.0","sz":"0.00048","n":2},{"px":"64493.0","sz":"0.00017","n":1}],
+                [{"px":"64496.0","sz":"39.0515","n":99}]
+            ]}}
+        }"#;
+
+        let Incoming::L2(L2::Snapshot(book)) = serde_json::from_str(json).unwrap() else {
+            panic!("expected Incoming::L2(L2::Snapshot)");
+        };
+        assert!(book.is_snapshot());
+        assert_eq!(book.coin, "BTC");
+        assert_eq!(book.time, 1794819182060);
+        assert_eq!(book.bids().len(), 2);
+        assert_eq!(book.best_ask().unwrap().px.to_string(), "64496.0");
+        assert_eq!(book.best_ask().unwrap().n, 99);
+    }
+
+    #[test]
+    fn test_incoming_l2_update() {
+        let json = r#"{
+            "channel":"l2",
+            "data":{"u":{"c":"BTC","t":1794816177847,"l":[[],[{"p":"64797.0","s":"25.56377"},{"p":"64801.0","s":"17.07363"}]],"r":[[],[]]}}
+        }"#;
+
+        let Incoming::L2(L2::Update(update)) = serde_json::from_str(json).unwrap() else {
+            panic!("expected Incoming::L2(L2::Update)");
+        };
+        assert_eq!(update.coin, "BTC");
+        assert_eq!(update.time, 1794816177847);
+        assert!(update.removed.iter().all(Vec::is_empty));
+        assert!(update.levels[0].is_empty());
+        assert_eq!(update.levels[1].len(), 2);
+        assert_eq!(update.levels[1][0].px.to_string(), "64797.0");
+        assert_eq!(update.levels[1][0].sz.to_string(), "25.56377");
+    }
+
+    #[test]
+    fn test_incoming_l2_compressed_update_decodes_payload() {
+        let json = r#"{
+            "channel":"l2",
+            "data":{"c":"XZI7bgUhDEX34hpZtvEHpky2kO5pqrQpoiTd0+w9pDHjdKDDgQuXJ7zDAS9vr9DgBw6OqYOncGiPBh9wPB5P+FxLXNUnEjT4XjNCIp4BV9t03KkKeaGWlJF0qBTakxKy05yFLiPP7Z3vzHYmQR7sJZN57ivoRm7F3ZkUhYJGoZquYoRHPXcn7otKlMQm6TqOWZ/CKKGh9fDyFLovZLja0A7X2XYJsW1etpLeQwfn3mvkxqWEkKTdsYf8kz2xoPTuVY6khuuTlNSxyw9UiqoOu6uhUUoakVQxyOai59ng6+/zeaN1ex6N53levw=="}
+        }"#;
+
+        let Incoming::L2(L2::Update(update)) = serde_json::from_str(json).unwrap() else {
+            panic!("expected Incoming::L2(L2::Update)");
+        };
+        assert_eq!(update.coin, "BTC");
+        assert_eq!(update.time, 1794819217437);
+        assert_eq!(update.removed, [vec![6, 0], vec![18, 19]]);
+        assert_eq!(update.levels[0].len(), 13);
+        assert_eq!(update.levels[1].len(), 8);
+        assert_eq!(update.levels[0][0].px.to_string(), "64469.0");
+        assert_eq!(update.levels[0][0].sz.to_string(), "0.00197");
+    }
+
+    #[test]
+    fn test_l2_book_apply() {
+        use rust_decimal::dec;
+
+        let mut book = L2Book {
+            coin: "BTC".to_string(),
+            time: 1794819182060,
+            snapshot: true,
+            levels: [
+                vec![
+                    BookLevel {
+                        px: dec!(64495),
+                        sz: dec!(0.1),
+                        n: 1,
+                    },
+                    BookLevel {
+                        px: dec!(64494),
+                        sz: dec!(0.2),
+                        n: 2,
+                    },
+                    BookLevel {
+                        px: dec!(64493),
+                        sz: dec!(0.3),
+                        n: 3,
+                    },
+                ],
+                vec![
+                    BookLevel {
+                        px: dec!(64496),
+                        sz: dec!(0.5),
+                        n: 5,
+                    },
+                    BookLevel {
+                        px: dec!(64497),
+                        sz: dec!(0.6),
+                        n: 6,
+                    },
+                    BookLevel {
+                        px: dec!(64498),
+                        sz: dec!(0.7),
+                        n: 7,
+                    },
+                ],
+            ],
+        };
+
+        book.apply(&L2Update {
+            coin: "BTC".to_string(),
+            time: 1794819182060,
+            removed: [vec![0], vec![0]],
+            levels: [vec![], vec![]],
+        })
+        .unwrap();
+        assert_eq!(book.bids().len(), 3);
+        assert_eq!(book.asks().len(), 3);
+
+        book.apply(&L2Update {
+            coin: "BTC".to_string(),
+            time: 1794819182601,
+            removed: [vec![2, 0], vec![0, 1]],
+            levels: [
+                vec![L2Level {
+                    px: dec!(64492),
+                    sz: dec!(1.0),
+                }],
+                vec![
+                    L2Level {
+                        px: dec!(64497),
+                        sz: dec!(0.9),
+                    },
+                    L2Level {
+                        px: dec!(64499),
+                        sz: dec!(1.1),
+                    },
+                ],
+            ],
+        })
+        .unwrap();
+        assert_eq!(book.time, 1794819182601);
+        assert_eq!(
+            book.bids(),
+            [
+                BookLevel {
+                    px: dec!(64494),
+                    sz: dec!(0.2),
+                    n: 2
+                },
+                BookLevel {
+                    px: dec!(64492),
+                    sz: dec!(1.0),
+                    n: 0
+                },
+            ]
+        );
+        assert_eq!(
+            book.asks(),
+            [
+                BookLevel {
+                    px: dec!(64497),
+                    sz: dec!(0.9),
+                    n: 0
+                },
+                BookLevel {
+                    px: dec!(64498),
+                    sz: dec!(0.7),
+                    n: 7
+                },
+                BookLevel {
+                    px: dec!(64499),
+                    sz: dec!(1.1),
+                    n: 0
+                },
+            ]
+        );
+
+        assert!(
+            book.apply(&L2Update {
+                coin: "ETH".to_string(),
+                time: 1794819183140,
+                removed: [vec![], vec![]],
+                levels: [vec![], vec![]],
+            })
+            .is_err()
+        );
+        assert!(
+            book.apply(&L2Update {
+                coin: "BTC".to_string(),
+                time: 1794819183140,
+                removed: [vec![0], vec![3]],
+                levels: [vec![], vec![]],
+            })
+            .is_err()
+        );
+        assert_eq!(book.time, 1794819182601);
+        assert_eq!(book.bids().len(), 2);
+    }
+
+    #[test]
     fn test_user_stream_subscription_roundtrip() {
         let user: Address = "0x1234567890abcdef1234567890abcdef12345678"
             .parse()
@@ -4982,6 +5336,40 @@ mod tests {
     }
 
     #[test]
+    fn test_incoming_user_fundings() {
+        // Snapshot frame as sent by mainnet. Unlike the `userFunding` info reply the
+        // entries are flat, with no `delta` wrapper and no `hash`.
+        let json = r#"{
+            "channel":"userFundings",
+            "data":{
+                "isSnapshot":true,
+                "user":"0xf5d81a135f756ca16544e53c20fc20643ec3ad53",
+                "fundings":[
+                    {"time":1796256000037,"coin":"USELESS","usdc":"-0.003973","szi":"3289.0","fundingRate":"0.0000125","nSamples":null},
+                    {"time":1796259600005,"coin":"BTC","usdc":"1.168889","szi":"-1.72439","fundingRate":"0.0000114382","nSamples":null}
+                ]
+            }
+        }"#;
+
+        let incoming: Incoming = serde_json::from_str(json).unwrap();
+        match incoming {
+            Incoming::UserFundings {
+                is_snapshot,
+                fundings,
+                ..
+            } => {
+                assert!(is_snapshot);
+                assert_eq!(fundings.len(), 2);
+                assert_eq!(fundings[1].coin, "BTC");
+                assert_eq!(fundings[1].usdc.to_string(), "1.168889");
+                assert_eq!(fundings[1].szi.to_string(), "-1.72439");
+                assert_eq!(fundings[1].funding_rate.to_string(), "0.0000114382");
+            }
+            other => panic!("expected Incoming::UserFundings, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn test_incoming_user_events_non_user_cancel() {
         let json = r#"{
             "channel":"userEvents",
@@ -5013,7 +5401,7 @@ mod tests {
         let incoming: Incoming = serde_json::from_str(json).unwrap();
         match incoming {
             Incoming::UserEvents(UserEvent::Unknown(raw)) => {
-                assert_eq!(raw["mystery"]["field"], 1);
+                assert_eq!(raw.get(), r#"{"mystery":{"field":1}}"#);
             }
             _ => assert!(false, "Expected Incoming::UserEvents::Unknown"),
         }
@@ -5097,6 +5485,17 @@ mod tests {
             }
             _ => assert!(false, "Expected Incoming::UserTwapSliceFills"),
         }
+    }
+
+    #[test]
+    fn break_even_close_is_a_closing_fill() {
+        // Mainnet BTC fill that closed part of a long at its entry price.
+        let fill: Fill = serde_json::from_str(
+            r#"{"coin":"BTC","px":"51885.0","sz":"0.00189","side":"A","time":1796352211376,"startPosition":"0.01719","dir":"Close Long","closedPnl":"0.0","hash":"0xe43fde4985696093e5b9044a30b915020475002f206c7f658808899c446d3a7e","oid":624185547147,"crossed":false,"fee":"0.010002","tid":856592590053563,"cloid":"0x0000000000000000ae1eb717e103f830","feeToken":"USDC","twapId":null}"#,
+        )
+        .unwrap();
+        assert!(fill.is_closing());
+        assert!(!fill.is_opening());
     }
 
     #[test]
@@ -5242,23 +5641,75 @@ mod tests {
     }
 
     #[test]
-    fn test_incoming_web_data3_raw_payload() {
+    fn test_incoming_web_data3() {
         let json = r#"{
             "channel":"webData3",
             "data":{
-                "clearinghouseState":{"time":1710002000000},
-                "openOrders":[{"oid":1234}]
+                "userState":{
+                    "agentAddress":null,
+                    "agentValidUntil":null,
+                    "cumLedger":"-5.5",
+                    "serverTime":1710002000000,
+                    "isVault":false,
+                    "user":"0x0000000000000000000000000000000000000001",
+                    "abstraction":"unifiedAccount"
+                },
+                "perpDexStates":[
+                    {"totalVaultEquity":"12.5","perpsAtOpenInterestCap":["BTC"],"leadingVaults":[]},
+                    {"totalVaultEquity":"0.0"}
+                ]
             }
         }"#;
 
         let incoming: Incoming = serde_json::from_str(json).unwrap();
-        match incoming {
-            Incoming::WebData3 { data: payload } => {
-                assert_eq!(payload["clearinghouseState"]["time"], 1710002000000u64);
-                assert_eq!(payload["openOrders"][0]["oid"], 1234u64);
-            }
-            _ => assert!(false, "Expected Incoming::WebData3"),
-        }
+        let Incoming::WebData3(data) = incoming else {
+            panic!("expected Incoming::WebData3");
+        };
+        assert_eq!(data.user_state.server_time, 1710002000000);
+        assert_eq!(
+            data.user_state.abstraction,
+            Some(AbstractionMode::UnifiedAccount)
+        );
+        assert_eq!(data.perp_dex_states.len(), 2);
+        assert_eq!(
+            data.perp_dex_states[0].perps_at_open_interest_cap,
+            Some(vec!["BTC".to_string()])
+        );
+        assert!(data.perp_dex_states[1].leading_vaults.is_none());
+    }
+
+    #[test]
+    fn test_incoming_outcome_meta_updates() {
+        let json = r#"{
+            "channel":"outcomeMetaUpdates",
+            "data":[
+                {"outcomeSettled":75453},
+                {"outcomeCreated":{"outcome":75454,"name":"Recurring","description":"d","sideSpecs":[{"name":"Yes"},{"name":"No"}],"quoteToken":"USDC","venue":"out"}},
+                {"questionSettled":12},
+                {"somethingNew":{"a":1}}
+            ]
+        }"#;
+
+        let incoming: Incoming = serde_json::from_str(json).unwrap();
+        let Incoming::OutcomeMetaUpdates(updates) = incoming else {
+            panic!("expected Incoming::OutcomeMetaUpdates");
+        };
+        assert!(matches!(
+            updates[0],
+            OutcomeMetaUpdate::OutcomeSettled(75453)
+        ));
+        let OutcomeMetaUpdate::OutcomeCreated(created) = &updates[1] else {
+            panic!("expected OutcomeCreated");
+        };
+        assert_eq!(created.outcome, 75454);
+        assert_eq!(created.venue.as_deref(), Some("out"));
+        assert!(matches!(updates[2], OutcomeMetaUpdate::QuestionSettled(12)));
+        let OutcomeMetaUpdate::Unknown(raw) = &updates[3] else {
+            panic!("expected Unknown");
+        };
+        assert_eq!(raw.get(), r#"{"somethingNew":{"a":1}}"#);
+        // A known kind with a changed shape is an error rather than Unknown.
+        assert!(serde_json::from_str::<OutcomeMetaUpdate>(r#"{"outcomeSettled":"x"}"#).is_err());
     }
 
     /// A rejected subscription has to reach the caller, not just the log. This is the frame
@@ -5611,8 +6062,11 @@ mod tests {
             }),
             serde_json::json!({"hip3Star": "order"})
         );
-        let raw = serde_json::json!({"somethingNew": [1, 2]});
-        assert_eq!(to_json(SubDeployerPermission::Other(raw.clone())), raw);
+        let raw: RawJson = r#"{"somethingNew":[1,2]}"#.parse().unwrap();
+        assert_eq!(
+            serde_json::to_string(&SubDeployerPermission::Other(raw)).unwrap(),
+            r#"{"somethingNew":[1,2]}"#
+        );
     }
 
     #[test]
@@ -5680,7 +6134,7 @@ mod tests {
         ] {
             assert_eq!(
                 parse(json),
-                SubDeployerPermission::Other(serde_json::from_str(json).unwrap()),
+                SubDeployerPermission::Other(json.parse().unwrap()),
                 "{json}"
             );
         }
@@ -5702,132 +6156,125 @@ mod tests {
     }
 
     #[test]
-    fn trade_deserializes_with_users() {
+    fn token_details_deserializes_deploy_gas_and_time() {
+        // `deployGas` is a decimal string and `deployTime` an ISO timestamp.
         let json = r#"{
-            "coin": "BTC",
-            "side": "B",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
+            "name": "TEST",
+            "szDecimals": 5,
+            "weiDecimals": 10,
+            "deployGas": "263397.569889",
+            "deployTime": "2025-01-27T16:54:50.747772155"
         }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let buyer: Address = "0x1111111111111111111111111111111111111111"
-            .parse()
-            .unwrap();
-        let seller: Address = "0x2222222222222222222222222222222222222222"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.users[0], buyer);
-        assert_eq!(trade.users[1], seller);
+        let details: TokenDetails = serde_json::from_str(json).unwrap();
+        assert_eq!(details.deploy_gas, Some(rust_decimal::dec!(263397.569889)));
+        assert_eq!(
+            details.deploy_time,
+            Some(DeployTime::Timestamp(
+                "2025-01-27T16:54:50.747772155".to_owned()
+            ))
+        );
+
+        // No deploy time, but `deployGas` is still a string.
+        let json = r#"{
+            "name": "TEST",
+            "szDecimals": 0,
+            "weiDecimals": 5,
+            "deployGas": "0.0",
+            "deployTime": null
+        }"#;
+        let details: TokenDetails = serde_json::from_str(json).unwrap();
+        assert_eq!(details.deploy_gas, Some(Decimal::ZERO));
+        assert_eq!(details.deploy_time, None);
+    }
+
+    #[test]
+    fn token_details_still_accepts_integer_deploy_gas_and_time() {
+        // Both fields were `u64` before, so integer payloads have to keep parsing.
+        let json = r#"{
+            "name": "TEST",
+            "szDecimals": 0,
+            "weiDecimals": 5,
+            "deployGas": 7,
+            "deployTime": 42
+        }"#;
+        let details: TokenDetails = serde_json::from_str(json).unwrap();
+        assert_eq!(details.deploy_gas, Some(Decimal::from(7)));
+        assert_eq!(details.deploy_time, Some(DeployTime::Integer(42)));
+    }
+
+    #[test]
+    fn vault_relationship_accepts_parent_and_child() {
+        // HLP answers `parent` with its child vaults, each child answers `child`.
+        let json = r#"{
+            "type": "parent",
+            "data": {
+                "childAddresses": ["0x1111111111111111111111111111111111111111"]
+            }
+        }"#;
+        let rel: VaultRelationship = serde_json::from_str(json).unwrap();
+        assert_eq!(rel.relationship_type, VaultRelationshipType::Parent);
+
+        let rel: VaultRelationship = serde_json::from_str(r#"{"type": "child"}"#).unwrap();
+        assert_eq!(rel.relationship_type, VaultRelationshipType::Child);
+
+        let rel: VaultRelationship = serde_json::from_str(r#"{"type": "normal"}"#).unwrap();
+        assert_eq!(rel.relationship_type, VaultRelationshipType::Normal);
+    }
+
+    const TRADE_BUYER: Address =
+        alloy::primitives::address!("0x1111111111111111111111111111111111111111");
+    const TRADE_SELLER: Address =
+        alloy::primitives::address!("0x2222222222222222222222222222222222222222");
+
+    /// A BTC trade on `side` (`"B"` or `"A"`), with or without its `users` pair.
+    fn trade_fixture(side: &str, with_users: bool) -> Trade {
+        let users = if with_users {
+            r#","users":["0x1111111111111111111111111111111111111111","0x2222222222222222222222222222222222222222"]"#
+        } else {
+            ""
+        };
+        serde_json::from_str(&format!(
+            r#"{{"coin":"BTC","side":"{side}","px":"97000.0","sz":"0.5","time":1700000000000,"hash":"0xabc123","tid":42{users}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn trade_deserializes_with_users() {
+        let trade = trade_fixture("B", true);
+        assert_eq!(trade.users[0], TRADE_BUYER);
+        assert_eq!(trade.users[1], TRADE_SELLER);
     }
 
     #[test]
     fn trade_deserializes_without_users() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "A",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
+        let trade = trade_fixture("A", false);
         assert_eq!(trade.users, [Address::ZERO, Address::ZERO]);
     }
 
     #[test]
     fn taker_address_returns_buyer_on_bid() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "B",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let buyer: Address = "0x1111111111111111111111111111111111111111"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.taker_address(), buyer);
+        assert_eq!(trade_fixture("B", true).taker_address(), TRADE_BUYER);
     }
 
     #[test]
     fn taker_address_returns_seller_on_ask() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "A",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let seller: Address = "0x2222222222222222222222222222222222222222"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.taker_address(), seller);
+        assert_eq!(trade_fixture("A", true).taker_address(), TRADE_SELLER);
     }
 
     #[test]
     fn taker_address_returns_zero_when_users_absent() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "B",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        assert_eq!(trade.taker_address(), Address::ZERO);
+        assert_eq!(trade_fixture("B", false).taker_address(), Address::ZERO);
     }
 
     #[test]
     fn maker_address_returns_seller_on_bid() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "B",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let seller: Address = "0x2222222222222222222222222222222222222222"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.maker_address(), seller);
+        assert_eq!(trade_fixture("B", true).maker_address(), TRADE_SELLER);
     }
 
     #[test]
     fn maker_address_returns_buyer_on_ask() {
-        let json = r#"{
-            "coin": "BTC",
-            "side": "A",
-            "px": "97000.0",
-            "sz": "0.5",
-            "time": 1700000000000,
-            "hash": "0xabc123",
-            "tid": 42,
-            "users": ["0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"]
-        }"#;
-        let trade: Trade = serde_json::from_str(json).unwrap();
-        let buyer: Address = "0x1111111111111111111111111111111111111111"
-            .parse()
-            .unwrap();
-        assert_eq!(trade.maker_address(), buyer);
+        assert_eq!(trade_fixture("A", true).maker_address(), TRADE_BUYER);
     }
 
     // ─── OrderGrouping (write priority) ───────────────────────────────────────
@@ -5938,6 +6385,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_fill_liquidation_without_liquidated_user() {
+        // Older mainnet fills carry a liquidation object with no `liquidatedUser`.
+        // One such record used to reject the whole userFills snapshot.
+        let json = r#"{
+            "coin": "BTC",
+            "px": "49274.0",
+            "sz": "0.01",
+            "side": "A",
+            "time": 1700000000000,
+            "startPosition": "0.01",
+            "dir": "Close Long",
+            "closedPnl": "-10.0",
+            "hash": "0xabcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+            "oid": 1,
+            "crossed": true,
+            "fee": "0.1",
+            "tid": 2,
+            "feeToken": "USDC",
+            "liquidation": {"markPx": "49274.0", "method": "market"}
+        }"#;
+
+        let fill: Fill = serde_json::from_str(json).unwrap();
+        let liquidation = fill.liquidation.unwrap();
+        assert_eq!(liquidation.liquidated_user, None);
+        assert_eq!(liquidation.mark_px.to_string(), "49274.0");
+        assert_eq!(liquidation.method, "market");
+
+        let reserialized = serde_json::to_value(&liquidation).unwrap();
+        assert!(reserialized.get("liquidatedUser").is_none());
+    }
+
+    #[test]
+    fn test_fill_liquidation_with_liquidated_user() {
+        let json = r#"{
+            "liquidatedUser": "0x0000000000000000000000000000000000000001",
+            "markPx": "49274.0",
+            "method": "market"
+        }"#;
+
+        let liquidation: Liquidation = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            liquidation.liquidated_user,
+            Some(Address::with_last_byte(1))
+        );
+    }
+
     /// Checks that mainnet still answers every info request this SDK can build.
     ///
     /// Serialization tests only prove the SDK sends what it intends to; they cannot notice
@@ -6021,7 +6515,7 @@ mod tests {
             InfoRequest::OutcomeTemplates,
             InfoRequest::GossipPriorityAuctionStatus,
             InfoRequest::UserAbstraction { user: USER },
-            InfoRequest::UserDexAbstraction { user: USER },
+            // UserDexAbstraction is deprecated and returns HTTP 422 on mainnet and testnet.
             InfoRequest::MaxBuilderFee {
                 user: USER,
                 builder: USER,
@@ -6089,7 +6583,6 @@ mod tests {
             InfoRequest::IsVip { user: USER },
             InfoRequest::LeadingVaults { user: USER },
             InfoRequest::LegalCheck { user: USER },
-            InfoRequest::Liquidatable,
             InfoRequest::MarginTable { id: 50 },
             InfoRequest::MaxMarketOrderNtls,
             InfoRequest::PreTransferCheck {
@@ -6193,6 +6686,16 @@ mod tests {
                 n_sig_figs: None,
                 mantissa: None,
                 fast: true,
+            },
+            Subscription::L2 {
+                coin: "BTC".to_string(),
+                n_sig_figs: None,
+                mantissa: None,
+            },
+            Subscription::L2 {
+                coin: "BTC".to_string(),
+                n_sig_figs: Some(5),
+                mantissa: Some(2),
             },
             Subscription::Candle {
                 coin: "BTC".to_string(),
@@ -6313,6 +6816,11 @@ mod tests {
                 mantissa: None,
                 fast: false,
             },
+            Subscription::L2 {
+                coin: "BTC".to_string(),
+                n_sig_figs: None,
+                mantissa: None,
+            },
             Subscription::Bbo {
                 coin: "BTC".to_string(),
             },
@@ -6338,6 +6846,8 @@ mod tests {
                         Event::Message(Incoming::SubscriptionResponse(_)) => continue,
                         Event::Message(Incoming::Error(err)) => return Err(err),
                         Event::Message(Incoming::Ping | Incoming::Pong) => continue,
+                        // `l2` opens with a snapshot; wait for an update to check its decoding.
+                        Event::Message(Incoming::L2(L2::Snapshot(_))) => continue,
                         Event::Message(msg) => return Ok(msg),
                         _ => continue,
                     }
@@ -6372,6 +6882,122 @@ mod tests {
         );
     }
 
+    #[test]
+    fn time_in_force_wire_values() {
+        let cases = [
+            (TimeInForce::Alo, "Alo"),
+            (TimeInForce::Ioc, "Ioc"),
+            (TimeInForce::Gtc, "Gtc"),
+            (TimeInForce::FrontendMarket, "FrontendMarket"),
+            (TimeInForce::LiquidationMarket, "LiquidationMarket"),
+        ];
+        for (tif, wire) in cases {
+            let json = format!("\"{wire}\"");
+            assert_eq!(serde_json::to_string(&tif).unwrap(), json);
+            assert_eq!(
+                rmp_serde::to_vec_named(&tif).unwrap(),
+                rmp_serde::to_vec_named(wire).unwrap()
+            );
+            let parsed: TimeInForce = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+            let parsed: TimeInForce =
+                rmp_serde::from_slice(&rmp_serde::to_vec_named(wire).unwrap()).unwrap();
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn user_liquidation_field_names() {
+        let json = r#"{"lid":7,"liquidator":"0x0000000000000000000000000000000000000001","liquidated_user":"0x0000000000000000000000000000000000000002","liquidated_ntl_pos":"1.5","liquidated_account_value":"2.5"}"#;
+        let liquidation: UserLiquidation = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_string(&liquidation).unwrap(), json);
+    }
+
+    #[test]
+    fn candle_interval_from_str_every_variant() {
+        let cases = [
+            ("1m", CandleInterval::OneMinute),
+            ("3m", CandleInterval::ThreeMinutes),
+            ("5m", CandleInterval::FiveMinutes),
+            ("15m", CandleInterval::FifteenMinutes),
+            ("30m", CandleInterval::ThirtyMinutes),
+            ("1h", CandleInterval::OneHour),
+            ("2h", CandleInterval::TwoHours),
+            ("4h", CandleInterval::FourHours),
+            ("8h", CandleInterval::EightHours),
+            ("12h", CandleInterval::TwelveHours),
+            ("1d", CandleInterval::OneDay),
+            ("3d", CandleInterval::ThreeDays),
+            ("1w", CandleInterval::OneWeek),
+            ("1M", CandleInterval::OneMonth),
+        ];
+        for (s, interval) in cases {
+            assert_eq!(s.parse::<CandleInterval>().unwrap(), interval);
+            assert_eq!(interval.to_string(), s);
+        }
+        for invalid in ["", "1y", "1H", "OneMinute"] {
+            assert_eq!(
+                invalid.parse::<CandleInterval>().unwrap_err().to_string(),
+                format!("Invalid candle interval: {invalid}")
+            );
+        }
+    }
+
+    /// Pins the field names of every `Incoming` struct variant with a multiword field.
+    #[test]
+    fn incoming_struct_variant_field_names() {
+        const USER: &str = "0x0000000000000000000000000000000000000001";
+        const MARGIN: &str =
+            r#"{"accountValue":"1","totalNtlPos":"0","totalRawUsd":"1","totalMarginUsed":"0"}"#;
+        let clearinghouse = format!(
+            r#"{{"marginSummary":{MARGIN},"crossMarginSummary":{MARGIN},"crossMaintenanceMarginUsed":"0","withdrawable":"1","assetPositions":[],"time":1}}"#
+        );
+        let frames = [
+            format!(
+                r#"{{"channel":"userFills","data":{{"isSnapshot":true,"user":"{USER}","fills":[]}}}}"#
+            ),
+            format!(
+                r#"{{"channel":"userHistoricalOrders","data":{{"isSnapshot":true,"user":"{USER}","orderHistory":[]}}}}"#
+            ),
+            format!(
+                r#"{{"channel":"clearinghouseState","data":{{"dex":"","user":"{USER}","clearinghouseState":{clearinghouse}}}}}"#
+            ),
+            format!(
+                r#"{{"channel":"allDexsClearinghouseState","data":{{"user":"{USER}","clearinghouseStates":[["",{clearinghouse}]]}}}}"#
+            ),
+            format!(
+                r#"{{"channel":"spotState","data":{{"user":"{USER}","spotState":{{"balances":[]}}}}}}"#
+            ),
+            format!(
+                r#"{{"channel":"twapStates","data":{{"dex":"","user":"{USER}","states":[]}}}}"#
+            ),
+            format!(
+                r#"{{"channel":"userFundings","data":{{"isSnapshot":true,"user":"{USER}","fundings":[]}}}}"#
+            ),
+            format!(
+                r#"{{"channel":"userNonFundingLedgerUpdates","data":{{"isSnapshot":true,"user":"{USER}","updates":[]}}}}"#
+            ),
+        ];
+        for frame in frames {
+            let incoming: Incoming = serde_json::from_str(&frame).unwrap();
+            assert_eq!(serde_json::to_string(&incoming).unwrap(), frame);
+        }
+
+        let aliased = format!(
+            r#"{{"channel":"userNonFundingLedgerUpdates","data":{{"user":"{USER}","nonFundingLedgerUpdates":[{{"time":1,"hash":"0x01","delta":{{"type":"deposit","usdc":"1.0"}}}}]}}}}"#
+        );
+        let Incoming::UserNonFundingLedgerUpdates {
+            is_snapshot,
+            updates,
+            ..
+        } = serde_json::from_str(&aliased).unwrap()
+        else {
+            panic!("expected userNonFundingLedgerUpdates");
+        };
+        assert!(!is_snapshot);
+        assert_eq!(updates.len(), 1);
+    }
+
     #[cfg(feature = "http")]
     mod info_request_serialization {
         use alloy::primitives::address;
@@ -6381,6 +7007,11 @@ mod tests {
 
         const USER: Address = address!("0x0000000000000000000000000000000000001234");
         const BUILDER: Address = address!("0x0000000000000000000000000000000000005678");
+
+        /// Pins the exact JSON text, key order included.
+        fn assert_wire(req: InfoRequest, expected: &str) {
+            assert_eq!(serde_json::to_string(&req).unwrap(), expected, "{req:?}");
+        }
 
         fn assert_json(req: InfoRequest, expected: serde_json::Value) {
             let serialized = serde_json::to_value(&req).unwrap();
@@ -6980,6 +7611,60 @@ mod tests {
             assert_json(
                 InfoRequest::OpenOrders { user: USER },
                 serde_json::json!({"type": "openOrders", "user": "0x0000000000000000000000000000000000001234"}),
+            );
+        }
+
+        #[test]
+        fn user_non_funding_ledger_updates_with_end_time() {
+            assert_wire(
+                InfoRequest::UserNonFundingLedgerUpdates {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: Some(2000),
+                },
+                r#"{"type":"userNonFundingLedgerUpdates","user":"0x0000000000000000000000000000000000001234","startTime":1000,"endTime":2000}"#,
+            );
+        }
+
+        #[test]
+        fn user_borrow_lend_interest() {
+            assert_wire(
+                InfoRequest::UserBorrowLendInterest {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: None,
+                },
+                r#"{"type":"userBorrowLendInterest","user":"0x0000000000000000000000000000000000001234","startTime":1000}"#,
+            );
+            assert_wire(
+                InfoRequest::UserBorrowLendInterest {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: Some(2000),
+                },
+                r#"{"type":"userBorrowLendInterest","user":"0x0000000000000000000000000000000000001234","startTime":1000,"endTime":2000}"#,
+            );
+        }
+
+        #[test]
+        fn user_twap_slice_fills_by_time() {
+            assert_wire(
+                InfoRequest::UserTwapSliceFillsByTime {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: None,
+                    aggregate_by_time: None,
+                },
+                r#"{"type":"userTwapSliceFillsByTime","user":"0x0000000000000000000000000000000000001234","startTime":1000}"#,
+            );
+            assert_wire(
+                InfoRequest::UserTwapSliceFillsByTime {
+                    user: USER,
+                    start_time: 1000,
+                    end_time: Some(2000),
+                    aggregate_by_time: Some(true),
+                },
+                r#"{"type":"userTwapSliceFillsByTime","user":"0x0000000000000000000000000000000000001234","startTime":1000,"endTime":2000,"aggregateByTime":true}"#,
             );
         }
     }

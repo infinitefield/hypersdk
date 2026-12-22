@@ -70,20 +70,17 @@
 pub mod contracts;
 pub mod prjx;
 
-use std::{
-    collections::{HashMap, hash_map::Entry},
-    hash::{DefaultHasher, Hash},
-};
+use std::collections::{HashMap, hash_map::Entry};
 
 use alloy::{
-    primitives::{U160, U256, aliases::U24},
+    primitives::{U160, U256, U512, aliases::U24},
     transports::TransportError,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rust_decimal::{Decimal, MathematicalOps, dec, prelude::ToPrimitive};
 
 use crate::hyperevm::{
-    Address, DynProvider, ERC20, Provider,
+    Address, DEFAULT_RPC_URL, DynProvider, ERC20, Provider,
     uniswap::contracts::{
         INonfungiblePositionManager::{self, CollectParams, INonfungiblePositionManagerInstance},
         IQuoterV2::{self, IQuoterV2Instance},
@@ -111,6 +108,10 @@ pub const FEES: [u32; 4] = [
 fn tick_to_sqrt_price(tick: i64) -> Decimal {
     let price = dec!(1.0001).powi(tick);
     price.sqrt().unwrap()
+}
+
+fn tick_in_range<T: Ord>(tick: T, lower: T, upper: T) -> bool {
+    (lower..upper).contains(&tick)
 }
 
 // https://github.com/Uniswap/v3-core/blob/d8b1c635c275d2a9450bd6a78f3fa2484fef73eb/contracts/libraries/TickMath.sol
@@ -156,7 +157,7 @@ fn get_amounts_from_liquidity(
 /// Convert a price to sqrtPriceLimitX96 format: `sqrt_price_limit_x96(price, scale)`
 #[must_use]
 pub fn sqrt_price_limit_x96(price: Decimal, scale: u32) -> U160 {
-    let q96 = U160::from(2).pow(U160::from(96));
+    let q96 = U160::ONE << 96;
     let price = U160::from((price * Decimal::TEN.powi(scale as i64)).to_i128().unwrap());
     let sqrt = price.root(2);
     // sqrt * q96 / 18 digits (evm default max digits)
@@ -165,7 +166,8 @@ pub fn sqrt_price_limit_x96(price: Decimal, scale: u32) -> U160 {
 
 /// Converts Uniswap's sqrtPriceX96 format to a decimal price.
 ///
-/// This is an approximation since [`Decimal`] can't store the full Q64.96 precision.
+/// Computes `(sqrt_price_x96 / 2^96)^2 * 10^(decimals0 - decimals1)` and rounds
+/// only at the final conversion to [`Decimal`].
 ///
 /// # Parameters
 ///
@@ -176,6 +178,10 @@ pub fn sqrt_price_limit_x96(price: Decimal, scale: u32) -> U160 {
 /// # Returns
 ///
 /// The price of token0 in terms of token1.
+///
+/// # Panics
+///
+/// Panics if the resulting price exceeds [`Decimal::MAX`].
 ///
 /// # Example
 ///
@@ -189,13 +195,60 @@ pub fn sqrt_price_limit_x96(price: Decimal, scale: u32) -> U160 {
 /// ```
 #[must_use]
 pub fn sqrt_x96_to_price(sqrt_price_x96: U160, decimals0: u32, decimals1: u32) -> Decimal {
-    let q96 = U160::from(2).pow(U160::from(96));
+    price_from_sqrt_x96(sqrt_price_x96, decimals0, decimals1).unwrap_or_else(|| {
+        panic!(
+            "sqrt_x96_to_price: {sqrt_price_x96} with decimals ({decimals0}, {decimals1}) exceeds Decimal::MAX"
+        )
+    })
+}
 
-    // Scale sqrt_price to avoid precision loss
-    let sqrt_price_scaled = sqrt_price_x96 * U160::from(10).pow(U160::from(decimals0));
+fn price_from_sqrt_x96(sqrt_price_x96: U160, decimals0: u32, decimals1: u32) -> Option<Decimal> {
+    if sqrt_price_x96.is_zero() {
+        return Some(Decimal::ZERO);
+    }
 
-    let price = (sqrt_price_scaled / q96).pow(U160::from(2));
-    Decimal::from_i128_with_scale(price.to::<i128>(), decimals0 + decimals1)
+    let exp10 = i64::from(decimals0) - i64::from(decimals1);
+    // For 1 <= sqrt_price_x96 < 2^160, (sqrt_price_x96 / 2^96)^2 lies in [2^-192, 2^128):
+    // below 10^-67 the product is under 0.5 * 10^-28 and rounds to zero; above 10^86 it
+    // exceeds Decimal::MAX (~7.92e28).
+    if exp10 < -67 {
+        return Some(Decimal::ZERO);
+    }
+    if exp10 > 86 {
+        return None;
+    }
+
+    let s = U512::from(sqrt_price_x96);
+    let s_sq = s * s;
+
+    for scale in (0..=Decimal::MAX_SCALE).rev() {
+        if let Some(price) = round_sqrt_x96_sq_at_scale(s_sq, exp10 + i64::from(scale), scale) {
+            return Some(price);
+        }
+    }
+    None
+}
+
+fn round_sqrt_x96_sq_at_scale(s_sq: U512, exp: i64, scale: u32) -> Option<Decimal> {
+    // s_sq * 10^exp / 2^192, rounded half to even.
+    let pow10 = U512::from(10u8).checked_pow(U512::from(exp.unsigned_abs()))?;
+    let (num, den) = if exp >= 0 {
+        (s_sq.checked_mul(pow10)?, U512::ONE << 192)
+    } else {
+        (s_sq, pow10.checked_shl(192)?)
+    };
+    let (q, rem) = num.div_rem(den);
+    let half = den >> 1;
+    let rounded = if rem > half || (rem == half && q.bit(0)) {
+        q + U512::ONE
+    } else {
+        q
+    };
+
+    let mantissa = i128::try_from(rounded).ok()?;
+    Decimal::try_from_i128_with_scale(mantissa, scale)
+        .ok()
+        .map(|d| d.normalize())
 }
 
 /// Uniswap V3 contract addresses.
@@ -324,8 +377,7 @@ where
 impl Client<DynProvider> {
     /// Creates a client for mainnet.
     pub async fn mainnet(contracts: Contracts) -> Result<Self, TransportError> {
-        let provider = DynProvider::new(super::mainnet().await?);
-        Ok(Self::new(provider, contracts))
+        Self::mainnet_with_url(DEFAULT_RPC_URL, contracts).await
     }
 
     /// Creates a client for mainnet.
@@ -385,7 +437,6 @@ where
     /// TODO: make it composable so a user could query a specific block, ...
     pub async fn positions(&self, target_address: Address) -> Result<Vec<Position>> {
         let npm = self.non_fungible_position_manager();
-        let factory = self.factory();
 
         let position_count: U256 = npm.balanceOf(target_address).call().await?;
         let count = position_count.to::<usize>();
@@ -398,7 +449,7 @@ where
             pool_address: Address,
         }
 
-        let mut pools: HashMap<u64, PositionData> = HashMap::default();
+        let mut pools: HashMap<(Address, Address, U24), PositionData> = HashMap::default();
 
         for i in 0..count {
             let token_id: U256 = npm
@@ -411,25 +462,10 @@ where
                 continue;
             }
 
-            use std::hash::Hasher;
-            let mut hasher = DefaultHasher::default();
-            pos.token0.hash(&mut hasher);
-            pos.token1.hash(&mut hasher);
-            pos.fee.hash(&mut hasher);
-
-            let prehash = hasher.finish();
-            let entry = pools.entry(prehash);
-            if let Entry::Vacant(entry) = entry {
-                let token0_client = ERC20::new(pos.token0, self.provider.clone());
-                let token1_client = ERC20::new(pos.token1, self.provider.clone());
-
+            let key = (pos.token0, pos.token1, pos.fee);
+            if let Entry::Vacant(entry) = pools.entry(key) {
                 let (decimals0, decimals1, pool_address) = self
-                    .provider
-                    .multicall()
-                    .add(token0_client.decimals())
-                    .add(token1_client.decimals())
-                    .add(factory.getPool(pos.token0, pos.token1, pos.fee))
-                    .aggregate()
+                    .decimals_and_pool(pos.token0, pos.token1, pos.fee)
                     .await?;
                 entry.insert(PositionData {
                     decimals0,
@@ -442,22 +478,22 @@ where
                 }
             }
 
-            let pools = &pools[&prehash];
-            let (decimals0, decimals1, pool_address) =
-                (pools.decimals0, pools.decimals1, pools.pool_address);
+            let PositionData {
+                decimals0,
+                decimals1,
+                pool_address,
+            } = pools[&key];
 
-            let max_u128: u128 = u128::MAX;
             let params = CollectParams {
                 tokenId: token_id,
                 recipient: target_address,
-                amount0Max: max_u128,
-                amount1Max: max_u128,
+                amount0Max: u128::MAX,
+                amount1Max: u128::MAX,
             };
 
             let collect_call = npm.collect(params);
             let res = collect_call.from(target_address).call().await?;
 
-            use std::convert::TryFrom;
             let fees_in_0 = Decimal::from(u128::try_from(res.amount0)?);
             let fees_in_1 = Decimal::from(u128::try_from(res.amount1)?);
 
@@ -467,10 +503,10 @@ where
             let pool = self.pool(pool_address);
             let slot0 = pool.slot0().call().await?;
 
-            let in_range = slot0.tick <= pos.tickUpper && slot0.tick >= pos.tickLower;
+            let in_range = tick_in_range(slot0.tick, pos.tickLower, pos.tickUpper);
 
             let (amount0_raw, amount1_raw) = get_amounts_from_liquidity(
-                pos.liquidity as u128,
+                pos.liquidity,
                 pos.tickLower.try_into()?,
                 pos.tickUpper.try_into()?,
                 slot0.tick.try_into()?,
@@ -521,14 +557,7 @@ where
         token1: Address,
         fee: u32,
     ) -> Result<U160> {
-        let factory = self.factory();
-        let pool_address = factory
-            .getPool(token0, token1, U24::from(fee))
-            .call()
-            .await?;
-        let pool = self.pool(pool_address);
-        let slot0 = pool.slot0().call().await?;
-        Ok(slot0.sqrtPriceX96)
+        Ok(self.slot0(token0, token1, fee).await?.sqrtPriceX96)
     }
 
     /// Returns the pool's slot0.
@@ -555,29 +584,11 @@ where
         token1: Address,
         fee: u32,
     ) -> Result<Decimal> {
-        let factory = self.factory();
-
-        let token0_client = ERC20::new(token0, self.provider.clone());
-        let token1_client = ERC20::new(token1, self.provider.clone());
-
-        // get the pool address and the decimals of each token
         let (decimals0, decimals1, pool_address) = self
-            .provider
-            .multicall()
-            .add(token0_client.decimals())
-            .add(token1_client.decimals())
-            .add(factory.getPool(token0, token1, U24::from(fee)))
-            .aggregate()
+            .decimals_and_pool(token0, token1, U24::from(fee))
             .await?;
-
-        let pool = self.pool(pool_address);
-        let slot0 = pool.slot0().call().await?;
-
-        Ok(sqrt_x96_to_price(
-            slot0.sqrtPriceX96,
-            decimals0 as u32,
-            decimals1 as u32,
-        ))
+        self.price_at(&self.pool(pool_address), decimals0, decimals1)
+            .await
     }
 
     /// Get the pool's price in a Decimal approximation.
@@ -603,13 +614,214 @@ where
             .aggregate()
             .await?;
 
-        let pool = self.pool(pool_address);
-        let slot0 = pool.slot0().call().await?;
+        self.price_at(&pool, decimals0, decimals1).await
+    }
 
-        Ok(sqrt_x96_to_price(
+    /// Reads both tokens' decimals and the factory's pool for them in one multicall.
+    async fn decimals_and_pool(
+        &self,
+        token0: Address,
+        token1: Address,
+        fee: U24,
+    ) -> Result<(u8, u8, Address)> {
+        let token0_client = ERC20::new(token0, self.provider.clone());
+        let token1_client = ERC20::new(token1, self.provider.clone());
+        let res = self
+            .provider
+            .multicall()
+            .add(token0_client.decimals())
+            .add(token1_client.decimals())
+            .add(self.factory().getPool(token0, token1, fee))
+            .aggregate()
+            .await?;
+        Ok(res)
+    }
+
+    /// Reads the pool's slot0 and converts its sqrt price into a decimal price.
+    async fn price_at(
+        &self,
+        pool: &IUniswapV3PoolInstance<P>,
+        decimals0: u8,
+        decimals1: u8,
+    ) -> Result<Decimal> {
+        let slot0 = pool.slot0().call().await?;
+        price_from_sqrt_x96(
             slot0.sqrtPriceX96,
-            decimals0 as u32,
-            decimals1 as u32,
-        ))
+            u32::from(decimals0),
+            u32::from(decimals1),
+        )
+        .context("pool price exceeds Decimal::MAX")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy::primitives::{U160, U512};
+    use rust_decimal::{Decimal, dec};
+
+    use super::{
+        price_from_sqrt_x96, round_sqrt_x96_sq_at_scale, sqrt_x96_to_price, tick_in_range,
+    };
+
+    /// The two-branch rounding `round_sqrt_x96_sq_at_scale` replaced, kept to
+    /// check the merged version against.
+    fn round_sqrt_x96_sq_at_scale_two_branch(s_sq: U512, exp: i64, scale: u32) -> Option<Decimal> {
+        let rounded = if exp >= 0 {
+            let pow10 = U512::from(10u8).checked_pow(U512::from(exp as u64))?;
+            let num = s_sq.checked_mul(pow10)?;
+            let q: U512 = num >> 192;
+            let rem = num & ((U512::ONE << 192) - U512::ONE);
+            let half = U512::ONE << 191;
+            if rem > half || (rem == half && q.bit(0)) {
+                q + U512::ONE
+            } else {
+                q
+            }
+        } else {
+            let pow10 = U512::from(10u8).checked_pow(U512::from((-exp) as u64))?;
+            let den = pow10.checked_shl(192)?;
+            let (q, rem) = s_sq.div_rem(den);
+            let half: U512 = den >> 1;
+            if rem > half || (rem == half && q.bit(0)) {
+                q + U512::ONE
+            } else {
+                q
+            }
+        };
+
+        let mantissa = i128::try_from(rounded).ok()?;
+        Decimal::try_from_i128_with_scale(mantissa, scale)
+            .ok()
+            .map(|d| d.normalize())
+    }
+
+    #[test]
+    fn rounding_matches_the_two_branch_version() {
+        let mut sqrt_prices = vec![
+            U160::from(1u8),
+            U160::from(2u8),
+            U160::from(3u8),
+            U160::from(1u8) << 86,
+            U160::from(1u8) << 95,
+            U160::from(3u8) << 95,
+            U160::from(1u8) << 96,
+            // (5 * 2^96)^2 / 10 / 2^192 = 2.5: an exact half on the negative-exponent side.
+            U160::from(5u8) << 96,
+            U160::from(50u8) << 96,
+            (U160::from(1u8) << 96) / U160::from(3u8),
+            (U160::from(1u8) << 144) - (U160::from(1u8) << 47),
+            (U160::from(1u8) << 144) - (U160::from(1u8) << 46),
+            U160::MAX,
+        ];
+        // A fixed linear congruential sequence for spread-out values.
+        let mut x = 0x2545_f491_4f6c_dd1d_u64;
+        for _ in 0..32 {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let shift = (x >> 32) as usize % 160;
+            sqrt_prices.push((U160::from(x) << shift) | U160::from(x >> 7));
+        }
+
+        for s in sqrt_prices {
+            let s = U512::from(s);
+            let s_sq = s * s;
+            for exp in -200..=200 {
+                for scale in 0..=Decimal::MAX_SCALE {
+                    let new = round_sqrt_x96_sq_at_scale(s_sq, exp, scale);
+                    let old = round_sqrt_x96_sq_at_scale_two_branch(s_sq, exp, scale);
+                    assert_eq!(
+                        new.map(|d| (d.mantissa(), d.scale())),
+                        old.map(|d| (d.mantissa(), d.scale())),
+                        "s = {s}, exp = {exp}, scale = {scale}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parity_with_equal_18_decimals_returns_one() {
+        let price = sqrt_x96_to_price(U160::from(1u8) << 96, 18, 18);
+        assert_eq!(price, Decimal::ONE);
+        assert_eq!(price.scale(), 0);
+    }
+
+    #[test]
+    fn fractional_prices_are_not_truncated_before_squaring() {
+        assert_eq!(sqrt_x96_to_price(U160::from(1u8) << 95, 0, 0), dec!(0.25));
+        assert_eq!(sqrt_x96_to_price(U160::from(3u8) << 95, 0, 0), dec!(2.25));
+        // (2^-10)^2 = 2^-20 = 0.00000095367431640625 (exact in 20 decimal places).
+        assert_eq!(
+            sqrt_x96_to_price(U160::from(1u8) << 86, 0, 0),
+            dec!(0.00000095367431640625)
+        );
+        // ((2^96 - 1) / 3 / 2^96)^2 = 1/9 to 28 decimal places.
+        assert_eq!(
+            sqrt_x96_to_price((U160::from(1u8) << 96) / U160::from(3u8), 18, 18),
+            dec!(0.1111111111111111111111111111)
+        );
+    }
+
+    #[test]
+    fn handles_decimal_offsets_zero_and_large_ratios() {
+        assert_eq!(sqrt_x96_to_price(U160::ZERO, 18, 18), Decimal::ZERO);
+        assert_eq!(sqrt_x96_to_price(U160::ZERO, u32::MAX, 0), Decimal::ZERO);
+        assert_eq!(
+            sqrt_x96_to_price(U160::from(1u8) << 96, u32::MAX, u32::MAX),
+            Decimal::ONE
+        );
+        // 50^2 = 2500 on an 18/18 pair; previously overflowed U160 when scaling by 10^18.
+        assert_eq!(
+            sqrt_x96_to_price(U160::from(50u8) << 96, 18, 18),
+            dec!(2500)
+        );
+        assert_eq!(
+            sqrt_x96_to_price(U160::from(1u8) << 96, 18, 6),
+            dec!(1_000_000_000_000)
+        );
+        assert_eq!(
+            sqrt_x96_to_price(U160::from(1u8) << 96, 6, 18),
+            dec!(0.000000000001)
+        );
+        assert_eq!(
+            sqrt_x96_to_price(U160::from(20_000u32) << 96, 6, 18),
+            dec!(0.0004)
+        );
+        // Values below 0.5 * 10^-28 round to zero instead of panicking.
+        assert_eq!(sqrt_x96_to_price(U160::from(1u8), 18, 6), Decimal::ZERO);
+        assert_eq!(sqrt_x96_to_price(U160::MAX, 0, u32::MAX), Decimal::ZERO);
+    }
+
+    #[test]
+    fn decimal_max_boundary() {
+        // ((2^144 - 2^47) / 2^96)^2 = 2^96 - 1 + 2^-98, which rounds to Decimal::MAX.
+        let at_max = (U160::from(1u8) << 144) - (U160::from(1u8) << 47);
+        assert_eq!(sqrt_x96_to_price(at_max, 0, 0), Decimal::MAX);
+
+        // ((2^144 - 2^46) / 2^96)^2 = 2^96 - 0.5 + 2^-100, which rounds to 2^96 > Decimal::MAX.
+        let past_max = (U160::from(1u8) << 144) - (U160::from(1u8) << 46);
+        assert_eq!(price_from_sqrt_x96(past_max, 0, 0), None);
+        assert_eq!(price_from_sqrt_x96(U160::MAX, 0, 0), None);
+        assert_eq!(price_from_sqrt_x96(U160::from(1u8) << 96, 29, 0), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds Decimal::MAX")]
+    fn panics_past_decimal_max() {
+        let _ = sqrt_x96_to_price(U160::MAX, 0, 0);
+    }
+
+    #[test]
+    fn position_range_is_half_open() {
+        for (tick, expected) in [
+            (-11, false),
+            (-10, true),
+            (0, true),
+            (10, false),
+            (11, false),
+        ] {
+            assert_eq!(tick_in_range(tick, -10, 10), expected, "tick {tick}");
+        }
     }
 }

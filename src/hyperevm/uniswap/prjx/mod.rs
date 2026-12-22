@@ -37,10 +37,7 @@ mod tests {
     use alloy::primitives::{Address, address};
 
     use super::*;
-    use crate::hyperevm::{
-        self,
-        uniswap::{FEES, sqrt_price_limit_x96},
-    };
+    use crate::hyperevm;
 
     const UBTC_ADDRESS: Address = address!("0x9fdbda0a5e284c32744d2f17ee5c74b284993463");
     // const USDT_ADDRESS: Address = address!("0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb");
@@ -53,31 +50,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(addy, address!("0x0D6ECB912b6ee160e95Bc198b618Acc1bCb92525"))
-    }
-
-    #[tokio::test]
-    async fn test_pool_price() {
-        let client = mainnet().await.unwrap();
-        let price = client
-            .get_pool_price(
-                hyperevm::WHYPE_ADDRESS,
-                UBTC_ADDRESS,
-                FEES[2], /* 3000 */
-            )
-            .await
-            .unwrap();
-        println!("<< {price}");
-        println!(">> {}", sqrt_price_limit_x96(price, price.scale()));
-        // assert_eq!(addy, address!(""))
-    }
-
-    #[tokio::test]
-    async fn test_positions() {
-        let client = mainnet().await.unwrap();
-        let positions = client
-            .positions(address!("0x3beB0613a3A920402fee4A1f5e5Ba4126f91764f"))
-            .await
-            .unwrap();
-        println!("{positions:?}");
     }
 }

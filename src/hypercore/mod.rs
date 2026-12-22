@@ -104,6 +104,8 @@
 pub mod error;
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "http")]
+mod markets;
 pub mod signing;
 #[cfg(test)]
 mod signing_tests;
@@ -128,8 +130,6 @@ use chrono::Utc;
 use either::Either;
 /// Re-export error types.
 pub use error::{ActionError, ApiError};
-#[cfg(feature = "http")]
-use reqwest::IntoUrl;
 use rust_decimal::{Decimal, MathematicalOps, RoundingStrategy, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 /// Re-import types.
@@ -159,6 +159,11 @@ pub type OidOrCloid = Either<u64, Cloid>;
 /// Use this client for placing orders, querying balances, and managing positions.
 #[cfg(feature = "http")]
 pub use http::Client as HttpClient;
+#[cfg(feature = "http")]
+#[allow(deprecated)] // re-exports the misspelled `perp_dexs` alias
+pub use markets::{
+    outcome_meta, outcomes, perp_dexes, perp_dexs, perp_markets, spot_markets, spot_tokens,
+};
 /// Re-export of the WebSocket connection for real-time market data.
 ///
 /// Use this for subscribing to trades, order books, and order updates.
@@ -499,19 +504,18 @@ impl Chain {
 /// - [`Chain::arbitrum_id()`]: Helper method to get the correct ID based on chain
 pub const ARBITRUM_MAINNET_CHAIN_ID: &str = "0xa4b1";
 
-/// Hyperliquid testnet chain ID for EIP-712 signatures.
+/// Arbitrum Sepolia chain ID for EIP-712 signatures on testnet.
 ///
 /// This chain ID is used in EIP-712 signature domains for testnet operations
 /// involving asset transfers and cross-chain operations on Hyperliquid testnet.
 ///
 /// # Value
 ///
-/// `0x66eee` - The Hyperliquid testnet chain ID (decimal: 421614)
+/// `0x66eee` - The Arbitrum Sepolia chain ID (decimal: 421614)
 ///
 /// # Important Notes
 ///
-/// - This is **not** the Arbitrum testnet chain ID
-/// - This is Hyperliquid's custom chain ID for testnet operations
+/// - Used as the signature chain ID for testnet operations
 /// - Also used for multisig operations on both mainnet and testnet
 ///
 /// # Usage
@@ -800,11 +804,8 @@ impl PriceTick {
     /// Example: round() rounds price to nearest valid tick.
     /// See the PriceTick documentation for rounding details.
     pub fn round(&self, price: Decimal) -> Option<Decimal> {
-        let tick = self.tick_for(price)?;
         // Use MidpointTowardZero strategy (round half dow)
-        let rounded =
-            (price / tick).round_dp_with_strategy(0, RoundingStrategy::MidpointTowardZero) * tick;
-        Some(rounded)
+        self.round_with(price, RoundingStrategy::MidpointTowardZero)
     }
 
     /// Rounds a price to the nearest valid tick based on order side and aggressiveness.
@@ -860,7 +861,6 @@ impl PriceTick {
     /// - [`round`](Self::round): Neutral rounding (midpoint toward zero)
     /// - [`tick_for`](Self::tick_for): Get the tick size for a given price
     pub fn round_by_side(&self, side: Side, price: Decimal, conservative: bool) -> Option<Decimal> {
-        let tick = self.tick_for(price)?;
         let strategy = match (side, conservative) {
             (Side::Ask, true) | (Side::Bid, false) => {
                 // Round up: higher price for asks (safer), higher price for bids (aggressive)
@@ -871,8 +871,13 @@ impl PriceTick {
                 RoundingStrategy::ToNegativeInfinity
             }
         };
-        let rounded = (price / tick).round_dp_with_strategy(0, strategy) * tick;
-        Some(rounded)
+        self.round_with(price, strategy)
+    }
+
+    /// Rounds `price` to a whole number of ticks using `strategy`.
+    fn round_with(&self, price: Decimal, strategy: RoundingStrategy) -> Option<Decimal> {
+        let tick = self.tick_for(price)?;
+        Some((price / tick).round_dp_with_strategy(0, strategy) * tick)
     }
 }
 
@@ -1477,15 +1482,16 @@ impl PartialEq for SpotToken {
 impl Eq for SpotToken {}
 
 /// One side of an outcome market.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutcomeSideSpec {
     /// Side name (e.g., "Yes", "No")
     pub name: String,
 }
 
 /// Outcome market.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(from = "RawOutcomeInfo")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutcomeInfo {
     /// Outcome ID
     pub outcome: u32,
@@ -1501,11 +1507,13 @@ pub struct OutcomeInfo {
     /// listed without one, such as the daily "Recurring" markets
     pub venue: Option<String>,
     /// The deployer fee scale for this outcome, if its deployer set one
+    #[serde(default, with = "rust_decimal::serde::str_option")]
     pub deployer_fee_scale: Option<Decimal>,
 }
 
 /// Groups multiple outcomes into a question.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutcomeQuestion {
     /// Question ID
     pub question: u32,
@@ -1516,15 +1524,20 @@ pub struct OutcomeQuestion {
     /// Fallback outcome if no named outcome wins
     pub fallback_outcome: Option<u32>,
     /// Outcome IDs in this question
+    #[serde(default)]
     pub named_outcomes: Vec<u32>,
     /// Already settled outcome IDs
+    #[serde(default)]
     pub settled_named_outcomes: Vec<u32>,
 }
 
 /// Outcome market metadata from the `outcomeMeta` info endpoint.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutcomeMeta {
+    #[serde(default)]
     pub outcomes: Vec<OutcomeInfo>,
+    #[serde(default)]
     pub questions: Vec<OutcomeQuestion>,
 }
 
@@ -1565,7 +1578,7 @@ pub enum OutcomeQuestionState {
     /// The question has settled, sent as `{"settled": <question>}`
     Settled(u32),
     /// Any other shape, kept as raw JSON so nothing is dropped
-    Other(serde_json::Value),
+    Other(types::RawJson),
 }
 
 impl<'de> Deserialize<'de> for OutcomeQuestionState {
@@ -1584,7 +1597,14 @@ impl<'de> Deserialize<'de> for OutcomeQuestionState {
                     _ => None,
                 }
             });
-        Ok(known.unwrap_or(Self::Other(value)))
+        match known {
+            Some(known) => Ok(known),
+            None => value
+                .to_string()
+                .parse()
+                .map(Self::Other)
+                .map_err(serde::de::Error::custom),
+        }
     }
 }
 
@@ -1625,7 +1645,7 @@ impl Hash for OutcomeQuestion {
 ///
 /// Use [`std::str::FromStr::from_str`] to parse an [`OutcomeInfo::description`].
 /// Non-recurring outcomes (free-text descriptions) will return `None`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RecurringEvent {
     /// The event class (e.g., "priceBinary")
     pub class: String,
@@ -1637,31 +1657,6 @@ pub struct RecurringEvent {
     pub target_price: Decimal,
     /// Recurrence period (e.g., "1d", "15m")
     pub period: String,
-}
-
-impl PartialEq for RecurringEvent {
-    fn eq(&self, other: &Self) -> bool {
-        self.class == other.class
-            && self.underlying == other.underlying
-            && self.expiry == other.expiry
-            && self.target_price == other.target_price
-            && self.period == other.period
-    }
-}
-
-impl Eq for RecurringEvent {}
-
-impl Hash for RecurringEvent {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // Decimal does not implement Hash, so we hash its normalized string
-        // representation. `normalized()` ensures trailing zeros are stripped
-        // so that equal decimals always produce the same hash.
-        self.class.hash(state);
-        self.underlying.hash(state);
-        self.expiry.hash(state);
-        self.target_price.normalize().to_string().hash(state);
-        self.period.hash(state);
-    }
 }
 
 impl std::str::FromStr for RecurringEvent {
@@ -1689,314 +1684,6 @@ impl std::str::FromStr for RecurringEvent {
     }
 }
 
-/// Decodes an `/info` reply, returning an [`ApiError`] for a non-success status.
-#[cfg(feature = "http")]
-async fn decode_info<T>(resp: reqwest::Response, label: &str) -> anyhow::Result<T>
-where
-    T: serde::de::DeserializeOwned,
-{
-    let status = resp.status();
-    let bytes = resp.bytes().await?;
-    let text = String::from_utf8_lossy(&bytes);
-
-    if !status.is_success() {
-        return Err(ApiError(format!("[{label}] HTTP {status} body={text}")).into());
-    }
-
-    serde_json::from_str(&text).with_context(|| format!("[{label}] body={text}"))
-}
-
-#[cfg(feature = "http")]
-async fn raw_spot_markets(
-    core_url: impl IntoUrl,
-    client: reqwest::Client,
-) -> anyhow::Result<SpotTokens> {
-    let mut url = core_url.into_url()?;
-    url.set_path("/info");
-    let resp = client.post(url).json(&InfoRequest::SpotMeta).send().await?;
-    decode_info(resp, "spotMeta").await
-}
-
-/// Fetches all available spot tokens from HyperCore.
-///
-/// Returns a list of all tokens that can be traded on spot markets.
-///
-/// # Example
-///
-/// ```no_run
-/// # fn main() {
-/// # #[cfg(feature = "http")]
-/// # {
-/// use hypersdk::hypercore;
-///
-/// # async fn example() -> anyhow::Result<()> {
-/// let url = hypercore::mainnet_url();
-/// let client = reqwest::Client::new();
-/// let tokens = hypercore::spot_tokens(url, client).await?;
-///
-/// for token in tokens {
-///     println!("{}: {} decimals", token.name, token.sz_decimals);
-/// }
-/// # Ok(())
-/// # }
-/// # }
-/// # }
-/// ```
-#[cfg(feature = "http")]
-pub async fn spot_tokens(
-    core_url: impl IntoUrl,
-    client: reqwest::Client,
-) -> anyhow::Result<Vec<SpotToken>> {
-    let data = raw_spot_markets(core_url, client).await?;
-
-    let spot_tokens: Vec<_> = data.tokens.iter().cloned().map(SpotToken::from).collect();
-    Ok(spot_tokens)
-}
-
-/// Fetches all available spot trading markets from HyperCore.
-///
-/// Returns a list of all spot trading pairs with their associated tokens and price tick tables.
-///
-/// # Example
-///
-/// ```no_run
-/// # fn main() {
-/// # #[cfg(feature = "http")]
-/// # {
-/// use hypersdk::hypercore;
-///
-/// # async fn example() -> anyhow::Result<()> {
-/// let url = hypercore::mainnet_url();
-/// let client = reqwest::Client::new();
-/// let markets = hypercore::spot_markets(url, client).await?;
-///
-/// for market in markets {
-///     println!("{}: {} / {}", market.name, market.tokens[0].name, market.tokens[1].name);
-/// }
-/// # Ok(())
-/// # }
-/// # }
-/// # }
-/// ```
-#[cfg(feature = "http")]
-pub async fn spot_markets(
-    core_url: impl IntoUrl,
-    client: reqwest::Client,
-) -> anyhow::Result<Vec<SpotMarket>> {
-    let data = raw_spot_markets(core_url, client).await?;
-    let mut markets = Vec::with_capacity(data.universe.len());
-
-    let spot_tokens: Vec<_> = data.tokens.iter().cloned().map(SpotToken::from).collect();
-
-    for item in data.universe {
-        // Match by the token's `index` field, NOT its position in the `tokens`
-        // array. HyperCore's token indices are not contiguous (delistings /
-        // reindexing leave gaps), so position-based lookup panics/errors once a
-        // universe market references a token whose index exceeds the array length
-        // (e.g. mainnet market `@367` -> base token index 479 in a 464-entry array).
-        let base = spot_tokens
-            .iter()
-            .find(|t| t.index == item.tokens[0])
-            .context("base token index not found")?;
-        let quote = spot_tokens
-            .iter()
-            .find(|t| t.index == item.tokens[1])
-            .context("quote token index not found")?;
-
-        markets.push(SpotMarket {
-            name: item.name,
-            index: 10_000 + item.index,
-            tokens: [base.clone(), quote.clone()],
-            table: PriceTick::for_spot(base.sz_decimals),
-        });
-    }
-
-    Ok(markets)
-}
-
-/// Fetches all available perpetual futures DEXes from HyperCore.
-///
-/// Returns a list of all DEXes that offer perpetual futures trading.
-/// This is a standalone function that can be used without creating a client instance.
-///
-/// # Parameters
-///
-/// - `core_url`: The HyperCore API URL (use [`mainnet_url()`] or [`testnet_url()`])
-/// - `client`: The HTTP client to use for the request
-///
-/// # Example
-///
-/// ```no_run
-/// # fn main() {
-/// # #[cfg(feature = "http")]
-/// # {
-/// use hypersdk::hypercore;
-///
-/// # async fn example() -> anyhow::Result<()> {
-/// let url = hypercore::mainnet_url();
-/// let client = reqwest::Client::new();
-/// let dexes = hypercore::perp_dexes(url, client).await?;
-///
-/// for dex in dexes {
-///     println!("DEX: {}", dex.name());
-/// }
-/// # Ok(())
-/// # }
-/// # }
-/// # }
-/// ```
-#[cfg(feature = "http")]
-pub async fn perp_dexes(
-    core_url: impl IntoUrl,
-    client: reqwest::Client,
-) -> anyhow::Result<Vec<Dex>> {
-    let mut url = core_url.into_url()?;
-    url.set_path("/info");
-
-    let resp = client
-        .post(url)
-        .json(&InfoRequest::PerpDexs)
-        .send()
-        .await
-        .context("info")?;
-
-    let dexes: Vec<Option<PerpDex>> = decode_info(resp, "perpDexs").await?;
-    let dex_list = dexes
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, dex)| {
-            dex.map(|dex| Dex {
-                name: dex.name,
-                index,
-            })
-        })
-        .collect();
-
-    Ok(dex_list)
-}
-
-/// Misspelled alias of [`perp_dexes`].
-#[deprecated(since = "0.2.9", note = "use perp_dexes instead")]
-#[cfg(feature = "http")]
-pub async fn perp_dexs(
-    core_url: impl IntoUrl,
-    client: reqwest::Client,
-) -> anyhow::Result<Vec<Dex>> {
-    perp_dexes(core_url, client).await
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(feature = "http")]
-struct PerpDex {
-    name: String,
-}
-
-/// Fetches all available perpetual futures markets from HyperCore.
-///
-/// Returns a list of all perpetual contracts with leverage, collateral, and margin information.
-#[cfg(feature = "http")]
-pub async fn perp_markets(
-    core_url: impl IntoUrl,
-    client: reqwest::Client,
-    dex: Option<Dex>,
-) -> anyhow::Result<Vec<PerpMarket>> {
-    let mut url = core_url.into_url()?;
-    url.set_path("/info");
-
-    // get it to gather the collateral token
-    let spot = raw_spot_markets(url.clone(), client.clone()).await?;
-    let resp = client
-        .post(url)
-        .json(&InfoRequest::Meta {
-            dex: dex.as_ref().map(|dex| dex.name.clone()),
-        })
-        .send()
-        .await
-        .context("meta")?;
-    let data: PerpTokens = decode_info(resp, "meta").await?;
-    let collateral = spot
-        .tokens
-        .get(data.collateral_token)
-        .context("collateral token index out of bounds")?;
-    let collateral = SpotToken::from(collateral.clone());
-    let dex_index = dex.as_ref().map(|dex| dex.index).unwrap_or_default();
-
-    let perps = data
-        .universe
-        .into_iter()
-        .enumerate()
-        .map(|(index, perp)| {
-            // https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/asset-ids
-            let index = 100_000 * usize::from(dex.is_some()) + dex_index * 10_000 + index;
-            PerpMarket {
-                name: perp.name,
-                index,
-                max_leverage: perp.max_leverage,
-                sz_decimals: perp.sz_decimals,
-                collateral: collateral.clone(),
-                isolated_margin: perp.only_isolated,
-                margin_mode: perp.margin_mode,
-                deployer_fee_scale: perp.deployer_fee_scale,
-                growth_mode: perp.growth_mode,
-                aligned_quote_token: perp.aligned_quote_token,
-                delisted: perp.delisted,
-                table: PriceTick::for_perp(perp.sz_decimals),
-            }
-        })
-        .collect();
-
-    Ok(perps)
-}
-
-/// Fetches outcome market metadata from HyperCore.
-#[cfg(feature = "http")]
-pub async fn outcome_meta(
-    core_url: impl IntoUrl,
-    client: reqwest::Client,
-) -> anyhow::Result<OutcomeMeta> {
-    let mut url = core_url.into_url()?;
-    url.set_path("/info");
-
-    let resp = client
-        .post(url)
-        .json(&InfoRequest::OutcomeMeta)
-        .send()
-        .await
-        .context("info")?;
-
-    let raw: RawOutcomeMeta = decode_info(resp, "outcomeMeta").await?;
-
-    Ok(OutcomeMeta {
-        outcomes: raw.outcomes.into_iter().map(OutcomeInfo::from).collect(),
-        questions: raw
-            .questions
-            .into_iter()
-            .map(|q| OutcomeQuestion {
-                question: q.question,
-                name: q.name,
-                description: q.description,
-                fallback_outcome: q.fallback_outcome,
-                named_outcomes: q.named_outcomes,
-                settled_named_outcomes: q.settled_named_outcomes,
-            })
-            .collect(),
-    })
-}
-
-/// Fetch all outcome markets, returning one [`OutcomeMarket`] per side.
-///
-/// The market index is `100_000_000 + outcome * 10 + side_index`, where `side_index` is the
-/// side's position in [`OutcomeInfo::side_specs`].
-#[cfg(feature = "http")]
-pub async fn outcomes(
-    core_url: impl IntoUrl,
-    client: reqwest::Client,
-) -> anyhow::Result<Vec<OutcomeMarket>> {
-    let meta = outcome_meta(core_url, client).await?;
-    Ok(outcome_markets(&meta))
-}
-
 /// Returns one [`OutcomeMarket`] per side of every outcome in `meta`.
 ///
 /// Sides are indexed by position, not by name: template outcomes name their sides
@@ -2018,213 +1705,16 @@ fn outcome_markets(meta: &OutcomeMeta) -> Vec<OutcomeMarket> {
     result
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(any(feature = "http", test))]
-struct RawOutcomeMeta {
-    #[serde(default)]
-    outcomes: Vec<RawOutcomeInfo>,
-    #[serde(default)]
-    questions: Vec<RawOutcomeQuestion>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawOutcomeInfo {
-    outcome: u32,
-    name: String,
-    description: String,
-    side_specs: Vec<RawOutcomeSideSpec>,
-    quote_token: Option<String>,
-    venue: Option<String>,
-    #[serde(default, with = "rust_decimal::serde::str_option")]
-    deployer_fee_scale: Option<Decimal>,
-}
-
-impl From<RawOutcomeInfo> for OutcomeInfo {
-    fn from(raw: RawOutcomeInfo) -> Self {
-        Self {
-            outcome: raw.outcome,
-            name: raw.name,
-            description: raw.description,
-            side_specs: raw
-                .side_specs
-                .into_iter()
-                .map(|s| OutcomeSideSpec { name: s.name })
-                .collect(),
-            quote_token: raw.quote_token,
-            venue: raw.venue,
-            deployer_fee_scale: raw.deployer_fee_scale,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawOutcomeSideSpec {
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(any(feature = "http", test))]
-struct RawOutcomeQuestion {
-    question: u32,
-    name: String,
-    description: String,
-    fallback_outcome: Option<u32>,
-    #[serde(default)]
-    named_outcomes: Vec<u32>,
-    #[serde(default)]
-    settled_named_outcomes: Vec<u32>,
-}
-
-/// Generates an EVM transfer address for cross-chain transfers.
-///
-/// Creates addresses in the format `0x20000000000000000000000000000000000000XX`
-/// where XX is the token index, used for transferring tokens from HyperCore to HyperEVM.
-fn generate_evm_transfer_address(index: usize) -> Address {
-    // Base address: 0x2000000000000000000000000000000000000000
-    // The 0x20 prefix identifies these as cross-chain transfer addresses
-    let base = U256::from(0x20) << 152; // Shift 0x20 to the first byte (19 bytes * 8 bits = 152)
-    let addr: U256 = base + U256::from(index);
-    let bytes = addr.to_be_bytes::<32>();
-    Address::from_slice(&bytes[12..]) // Take last 20 bytes for Address
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(feature = "http")]
-struct PerpTokens {
-    universe: Vec<PerpUniverseItem>,
-    collateral_token: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(feature = "http")]
-struct PerpUniverseItem {
-    name: String,
-    max_leverage: u64,
-    #[serde(default)]
-    only_isolated: bool,
-    margin_mode: Option<MarginMode>,
-    sz_decimals: i64,
-    #[serde(default, with = "rust_decimal::serde::str_option")]
-    deployer_fee_scale: Option<Decimal>,
-    #[serde(default, deserialize_with = "deserialize_growth_mode")]
-    growth_mode: bool,
-    #[serde(default, alias = "isAlignedQuoteToken", alias = "isQuoteTokenAligned")]
-    aligned_quote_token: bool,
-    #[serde(default, alias = "isDelisted")]
-    delisted: bool,
-    // margin_table_id: u64,
-}
-
-#[cfg(feature = "http")]
-fn deserialize_growth_mode<'de, D>(deserializer: D) -> Result<bool, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let s = String::deserialize(deserializer)?;
-    match s.as_str() {
-        "enabled" => Ok(true),
-        "disabled" => Ok(false),
-        _ => Err(serde::de::Error::custom(format!(
-            "invalid growth_mode value: {}",
-            s
-        ))),
-    }
-}
-
 /// Margin mode for a perpetual market.
 ///
 /// Determines how margin is managed across positions.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MarginMode {
     /// Strict isolated margin — position can only use its allocated margin.
     StrictIsolated,
     /// No cross-margin — position uses isolated margin but with different risk parameters.
     NoCross,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(feature = "http")]
-struct SpotTokens {
-    universe: Vec<SpotUniverseItem>,
-    tokens: Vec<Token>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[cfg(feature = "http")]
-struct SpotUniverseItem {
-    // base and quote
-    tokens: [u32; 2],
-    name: String,
-    index: usize,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Token {
-    name: String,
-    index: usize,
-    token_id: B128,
-    sz_decimals: i64,
-    wei_decimals: i64,
-    evm_contract: Option<EvmContract>,
-}
-
-impl From<Token> for SpotToken {
-    fn from(token: Token) -> Self {
-        let (evm_contract, cross_chain_address, evm_extra_decimals) =
-            if let Some(contract) = token.evm_contract {
-                (
-                    Some(if token.name == "USDC" {
-                        // map it to the contract in EVM
-                        USDC_CONTRACT_IN_EVM
-                    } else {
-                        contract.address
-                    }),
-                    Some(generate_evm_transfer_address(token.index)),
-                    contract.evm_extra_wei_decimals,
-                )
-            } else if token.name == "HYPE" {
-                // map it to WHYPE
-                (
-                    Some(Address::repeat_byte(85)),
-                    Some(Address::repeat_byte(34)),
-                    10,
-                )
-            } else {
-                (None, None, 0)
-            };
-
-        Self {
-            name: token.name.clone(),
-            token_id: token.token_id,
-            index: token.index as u32,
-            evm_contract,
-            evm_extra_decimals,
-            wei_decimals: token.wei_decimals,
-            cross_chain_address: if token.name == "HYPE" {
-                Some(Address::repeat_byte(34))
-            } else {
-                cross_chain_address
-            },
-            sz_decimals: token.sz_decimals,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
-struct EvmContract {
-    address: Address,
-    evm_extra_wei_decimals: i64,
 }
 
 #[cfg(test)]
@@ -2240,89 +1730,6 @@ mod tests {
     use super::*;
     #[cfg(feature = "http")]
     use crate::hypercore;
-
-    #[cfg(feature = "http")]
-    async fn serve(status: &'static str, content_type: &'static str, body: &'static str) -> Url {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                tokio::spawn(async move {
-                    let mut buf = [0u8; 4096];
-                    let _ = socket.read(&mut buf).await;
-                    let reply = format!(
-                        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = socket.write_all(reply.as_bytes()).await;
-                });
-            }
-        });
-        format!("http://{addr}").parse().unwrap()
-    }
-
-    #[cfg(feature = "http")]
-    #[tokio::test]
-    async fn metadata_reads_report_a_rate_limit_as_its_status() {
-        let limited = [
-            ("429 Too Many Requests", "application/json", "null"),
-            (
-                "429 Too Many Requests",
-                "text/html",
-                "<html><body>429 Too Many Requests</body></html>",
-            ),
-        ];
-        for (status, content_type, body) in limited {
-            let url = serve(status, content_type, body).await;
-            let client = reqwest::Client::new();
-
-            let errors = [
-                (
-                    "spotMeta",
-                    spot_tokens(url.clone(), client.clone()).await.unwrap_err(),
-                ),
-                (
-                    "perpDexs",
-                    perp_dexes(url.clone(), client.clone()).await.unwrap_err(),
-                ),
-                (
-                    "spotMeta",
-                    perp_markets(url.clone(), client.clone(), None)
-                        .await
-                        .unwrap_err(),
-                ),
-                (
-                    "outcomeMeta",
-                    outcome_meta(url.clone(), client.clone()).await.unwrap_err(),
-                ),
-            ];
-            for (label, err) in errors {
-                let text = format!("{err:#}");
-                assert!(
-                    text.contains(&format!("[{label}] HTTP 429")) && text.contains(body),
-                    "{label}: {text}"
-                );
-                assert!(err.downcast_ref::<ApiError>().is_some(), "{label}: {text}");
-            }
-        }
-    }
-
-    #[cfg(feature = "http")]
-    #[tokio::test]
-    async fn metadata_reads_name_the_request_when_the_body_does_not_decode() {
-        let url = serve("200 OK", "application/json", "null").await;
-        let err = perp_dexes(url, reqwest::Client::new()).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("[perpDexs] body=null"),
-            "{err:#}"
-        );
-    }
 
     #[cfg(feature = "http")]
     #[tokio::test]
@@ -2456,6 +1863,62 @@ mod tests {
         assert!(settled.question.is_some());
         // An outcome that has not settled, or does not exist, comes back as null.
         assert!(client.settled_outcome(999_999_999).await.unwrap().is_none());
+
+        // Hyper Foundation validator: stakes, delegates and earns rewards.
+        let validator = address!("0xa82fe73bbd768bc15d1ef2f6142a21ff8bd762ad");
+
+        let (meta, ctxs) = client.meta_and_asset_ctxs(None).await.unwrap();
+        assert_eq!(meta.universe.len(), ctxs.len());
+        let (spot_meta, spot_ctxs) = client.spot_meta_and_asset_ctxs().await.unwrap();
+        assert!(!spot_meta.tokens.is_empty() && !spot_ctxs.is_empty());
+        assert!(client.all_perp_metas().await.unwrap().len() > 1);
+        let _annotation = client.perp_annotation("BTC".into()).await.unwrap();
+        assert!(!client.perp_concise_annotations().await.unwrap().is_empty());
+        let _deploys = client.spot_deploy_state(user).await.unwrap();
+        assert!(!client.portfolio(user).await.unwrap().is_empty());
+        let _referral = client.referral(user).await.unwrap();
+        assert!(
+            !client
+                .delegator_history(validator)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !client
+                .delegator_rewards(validator)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let _lending = client.borrow_lend_user_state(user).await.unwrap();
+        let _reserve = client.borrow_lend_reserve_state(0).await.unwrap();
+        assert!(
+            !client
+                .all_borrow_lend_reserve_states()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let _interest = client
+            .user_borrow_lend_interest(user, 0, None)
+            .await
+            .unwrap();
+        assert!(!client.outcome_templates().await.unwrap().is_empty());
+        let _orders = client.simple_open_orders(user).await.unwrap();
+        assert!(!client.leading_vaults(user).await.unwrap().is_empty());
+        let _subaccounts = client.subaccounts2(user).await.unwrap();
+        let _twaps = client.twap_history(user).await.unwrap();
+        let _votes = client.validator_l1_votes().await.unwrap();
+        assert!(!client.validator_summaries().await.unwrap().is_empty());
+        let _new_vaults = client.vault_summaries().await.unwrap();
+        let snapshot = client.web_data2(user, None).await.unwrap();
+        assert_eq!(snapshot.user, user);
+        let _ledger = client
+            .user_non_funding_ledger_updates(user, 0, None)
+            .await
+            .unwrap();
+        let _fees = client.user_fees(validator).await.unwrap();
     }
 
     #[cfg(feature = "http")]
@@ -2489,6 +1952,323 @@ mod tests {
         assert!(!perps.is_empty());
         assert!(perps.iter().any(|m| m.name == "BTC"));
         assert!(perps.iter().any(|m| m.name == "ETH"));
+    }
+
+    /// Answers `/info` from fixtures, one request per connection.
+    #[cfg(feature = "http")]
+    async fn serve_info(
+        listener: tokio::net::TcpListener,
+        spot_meta: &'static str,
+        meta: &'static str,
+        sub_accounts: &'static str,
+    ) {
+        serve_info_fixtures(
+            listener,
+            vec![
+                ("spotMeta", spot_meta),
+                ("meta", meta),
+                ("subAccounts", sub_accounts),
+            ],
+        )
+        .await
+    }
+
+    /// Answers `/info` with the payload listed for the request's `type`, one request per
+    /// connection.
+    #[cfg(feature = "http")]
+    async fn serve_info_fixtures(
+        listener: tokio::net::TcpListener,
+        fixtures: Vec<(&'static str, &'static str)>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 1024];
+            let body = loop {
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "client closed before sending the request");
+                request.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&request);
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let length: usize = head
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map(|(_, value)| value.trim().parse().unwrap())
+                    .unwrap();
+                if body.len() >= length {
+                    break body.to_owned();
+                }
+            };
+            let request: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let kind = request["type"].as_str();
+            let payload = fixtures
+                .iter()
+                .find(|(name, _)| Some(*name) == kind)
+                .map(|(_, payload)| *payload)
+                .unwrap_or_else(|| panic!("unexpected info request: {kind:?}"));
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
+    async fn perp_markets_match_the_collateral_token_by_index() {
+        // Token indices have gaps. `collateralToken: 1` is USDX, while position 1 of the
+        // array holds PURR, so indexing the array would silently return the wrong token.
+        let spot_meta = r#"{
+            "universe": [],
+            "tokens": [
+                {
+                    "name": "USDC",
+                    "szDecimals": 8,
+                    "weiDecimals": 8,
+                    "index": 0,
+                    "tokenId": "0x6d1e7cde53ba9467b783cb7c530ce054",
+                    "isCanonical": true,
+                    "evmContract": null,
+                    "fullName": null
+                },
+                {
+                    "name": "PURR",
+                    "szDecimals": 0,
+                    "weiDecimals": 5,
+                    "index": 7,
+                    "tokenId": "0xc1fb593aeffbeb02f85e0308e9956a90",
+                    "isCanonical": true,
+                    "evmContract": null,
+                    "fullName": null
+                },
+                {
+                    "name": "USDX",
+                    "szDecimals": 2,
+                    "weiDecimals": 8,
+                    "index": 1,
+                    "tokenId": "0x8b36c9269f2331c61c83e15884b5835a",
+                    "isCanonical": false,
+                    "evmContract": null,
+                    "fullName": null
+                }
+            ]
+        }"#;
+        let meta = r#"{
+            "universe": [{ "name": "BTC", "szDecimals": 5, "maxLeverage": 40 }],
+            "collateralToken": 1
+        }"#;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(serve_info(listener, spot_meta, meta, "null"));
+
+        let markets = perp_markets(url, reqwest::Client::new(), None)
+            .await
+            .unwrap();
+
+        assert_eq!(markets.len(), 1);
+        assert_eq!(markets[0].collateral.index, 1);
+        assert_eq!(markets[0].collateral.name, "USDX");
+    }
+
+    #[cfg(feature = "http")]
+    async fn serve_outcome_meta(payload: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(serve_info_fixtures(
+            listener,
+            vec![("outcomeMeta", payload)],
+        ));
+        url
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
+    async fn outcome_meta_parses_optional_and_missing_fields() {
+        let full = r#"{
+            "outcomes": [
+                {
+                    "outcome": 1472,
+                    "name": "template fallback",
+                    "description": "other",
+                    "sideSpecs": [{"name": "Yes"}, {"name": "No"}],
+                    "quoteToken": "USDC",
+                    "venue": "out",
+                    "deployerFeeScale": "0.25",
+                    "unknownField": 1
+                },
+                {
+                    "outcome": 3,
+                    "name": "Recurring",
+                    "description": "class:priceBinary|underlying:BTC|expiry:20260506-0600|targetPrice:80930|period:1d",
+                    "sideSpecs": []
+                }
+            ],
+            "questions": [
+                {
+                    "question": 1,
+                    "name": "What will Hypurr eat?",
+                    "description": "Food journal.",
+                    "fallbackOutcome": 13,
+                    "namedOutcomes": [10, 11],
+                    "settledNamedOutcomes": [10]
+                },
+                {
+                    "question": 2,
+                    "name": "Bare",
+                    "description": ""
+                }
+            ]
+        }"#;
+
+        let url = serve_outcome_meta(full).await;
+        let meta = outcome_meta(url, reqwest::Client::new()).await.unwrap();
+
+        assert_eq!(meta.outcomes.len(), 2);
+        let first = &meta.outcomes[0];
+        assert_eq!(first.outcome, 1472);
+        assert_eq!(first.name, "template fallback");
+        assert_eq!(first.description, "other");
+        assert_eq!(
+            first.side_specs,
+            [
+                OutcomeSideSpec { name: "Yes".into() },
+                OutcomeSideSpec { name: "No".into() },
+            ]
+        );
+        assert_eq!(first.quote_token.as_deref(), Some("USDC"));
+        assert_eq!(first.venue.as_deref(), Some("out"));
+        assert_eq!(first.deployer_fee_scale, Some(Decimal::new(25, 2)));
+        let second = &meta.outcomes[1];
+        assert_eq!(second.outcome, 3);
+        assert!(second.side_specs.is_empty());
+        assert_eq!(second.quote_token, None);
+        assert_eq!(second.venue, None);
+        assert_eq!(second.deployer_fee_scale, None);
+
+        assert_eq!(meta.questions.len(), 2);
+        let first = &meta.questions[0];
+        assert_eq!(first.question, 1);
+        assert_eq!(first.name, "What will Hypurr eat?");
+        assert_eq!(first.description, "Food journal.");
+        assert_eq!(first.fallback_outcome, Some(13));
+        assert_eq!(first.named_outcomes, [10, 11]);
+        assert_eq!(first.settled_named_outcomes, [10]);
+        let second = &meta.questions[1];
+        assert_eq!(second.question, 2);
+        assert_eq!(second.name, "Bare");
+        assert_eq!(second.description, "");
+        assert_eq!(second.fallback_outcome, None);
+        assert!(second.named_outcomes.is_empty());
+        assert!(second.settled_named_outcomes.is_empty());
+
+        // Both top-level lists default to empty when the response leaves them out.
+        let url = serve_outcome_meta("{}").await;
+        let meta = outcome_meta(url, reqwest::Client::new()).await.unwrap();
+        assert!(meta.outcomes.is_empty());
+        assert!(meta.questions.is_empty());
+
+        // `sideSpecs` is required on every outcome.
+        let url =
+            serve_outcome_meta(r#"{"outcomes": [{"outcome": 1, "name": "", "description": ""}]}"#)
+                .await;
+        assert!(outcome_meta(url, reqwest::Client::new()).await.is_err());
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
+    async fn user_star_state_is_empty_when_the_exchange_answers_null() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // What the exchange answers for a user no HIP-3* venue has approved.
+        tokio::spawn(serve_info_fixtures(
+            listener,
+            vec![("userStarState", "null")],
+        ));
+
+        let client = hypercore::testnet().with_url(url.parse().unwrap());
+        let state = client.user_star_state(Address::ZERO).await.unwrap();
+        assert!(state.dex_to_state.is_empty());
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
+    async fn subaccounts_is_empty_when_the_exchange_answers_null() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // What the exchange answers for a user with no subaccounts.
+        tokio::spawn(serve_info(listener, "", "", "null"));
+
+        let client = hypercore::mainnet().with_url(url.parse().unwrap());
+        let user = address!("0xdfc24b077bc1425ad1dea75bcb6f8158e10df303");
+
+        assert!(client.subaccounts(user).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn multi_sig_config_is_none_for_a_normal_account() {
+        // What the exchange answers for an account that is not a multisig.
+        let config: Option<types::MultiSigConfig> = serde_json::from_str("null").unwrap();
+        assert!(config.is_none());
+
+        let config: Option<types::MultiSigConfig> = serde_json::from_str(
+            r#"{"authorizedUsers":["0xdfc24b077bc1425ad1dea75bcb6f8158e10df303"],"threshold":1}"#,
+        )
+        .unwrap();
+        assert_eq!(config.unwrap().threshold, 1);
+    }
+
+    #[cfg(feature = "http")]
+    #[tokio::test]
+    async fn subaccounts_returns_the_subaccounts_the_exchange_lists() {
+        let sub_accounts = r#"[
+            {
+                "name": "test",
+                "subAccountUser": "0x0000000000000000000000000000000000000002",
+                "master": "0x0000000000000000000000000000000000000001",
+                "clearinghouseState": {
+                    "marginSummary": {
+                        "accountValue": "0.0",
+                        "totalNtlPos": "0.0",
+                        "totalRawUsd": "0.0",
+                        "totalMarginUsed": "0.0"
+                    },
+                    "crossMarginSummary": {
+                        "accountValue": "0.0",
+                        "totalNtlPos": "0.0",
+                        "totalRawUsd": "0.0",
+                        "totalMarginUsed": "0.0"
+                    },
+                    "crossMaintenanceMarginUsed": "0.0",
+                    "withdrawable": "0.0",
+                    "assetPositions": [],
+                    "time": 0
+                },
+                "spotState": { "balances": [] }
+            }
+        ]"#;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(serve_info(listener, "", "", sub_accounts));
+
+        let client = hypercore::mainnet().with_url(url.parse().unwrap());
+        let master = address!("0x0000000000000000000000000000000000000001");
+
+        let subaccounts = client.subaccounts(master).await.unwrap();
+        assert_eq!(subaccounts.len(), 1);
+        assert_eq!(subaccounts[0].name, "test");
+        assert_eq!(
+            subaccounts[0].sub_account_user,
+            address!("0x0000000000000000000000000000000000000002")
+        );
+        assert_eq!(subaccounts[0].master, master);
     }
 
     #[cfg(feature = "http")]
@@ -2758,7 +2538,7 @@ mod tests {
                 }
             ]
         }"#;
-        let meta: RawOutcomeMeta = serde_json::from_str(json).unwrap();
+        let meta: OutcomeMeta = serde_json::from_str(json).unwrap();
         assert_eq!(meta.outcomes.len(), 2);
         assert_eq!(meta.outcomes[0].outcome, 1273);
         assert_eq!(meta.outcomes[0].name, "Recurring");
@@ -2775,9 +2555,31 @@ mod tests {
     }
 
     #[test]
+    fn recurring_events_with_equal_target_prices_are_one_key() {
+        let event = |price: &str| -> RecurringEvent {
+            format!(
+                "class:priceBinary|underlying:BTC|expiry:20260428-0300|targetPrice:{price}|period:1d"
+            )
+            .parse()
+            .unwrap()
+        };
+        assert_eq!(event("79133"), event("79133.00"));
+        assert_ne!(event("79133"), event("79133.5"));
+
+        let events: std::collections::HashSet<RecurringEvent> = [
+            event("79133"),
+            event("79133.00"),
+            event("79133.0"),
+            event("79133.5"),
+        ]
+        .into();
+        assert_eq!(events.len(), 2);
+    }
+
+    #[test]
     fn outcome_meta_empty() {
         let json = r#"{"outcomes": [], "questions": []}"#;
-        let meta: RawOutcomeMeta = serde_json::from_str(json).unwrap();
+        let meta: OutcomeMeta = serde_json::from_str(json).unwrap();
         assert!(meta.outcomes.is_empty());
         assert!(meta.questions.is_empty());
     }
@@ -2945,7 +2747,7 @@ mod tests {
         let state: OutcomeQuestionState = serde_json::from_str(r#"{"paused": 5}"#).unwrap();
         assert_eq!(
             state,
-            OutcomeQuestionState::Other(serde_json::json!({"paused": 5}))
+            OutcomeQuestionState::Other(r#"{"paused":5}"#.parse().unwrap())
         );
     }
 }

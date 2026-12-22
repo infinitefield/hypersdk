@@ -4,21 +4,11 @@
 
 use std::io::Write;
 
-use clap::{Args, ValueEnum};
+use clap::Args;
 use hypersdk::{Address, Decimal, hypercore};
 use serde::Serialize;
 
-/// Output format for position data.
-#[derive(Debug, Clone, Copy, Default, ValueEnum)]
-pub enum OutputFormat {
-    /// Human-readable formatted output
-    #[default]
-    Pretty,
-    /// Tab-aligned table output
-    Table,
-    /// JSON output for programmatic consumption
-    Json,
-}
+use crate::utils::OutputFormat;
 
 /// Serializable position data for JSON output.
 #[derive(Serialize)]
@@ -98,11 +88,9 @@ impl PositionsCmd {
             .asset_positions
             .into_iter()
             .filter(|p| {
-                if let Some(ref coin) = self.coin {
-                    p.position.coin.eq_ignore_ascii_case(coin)
-                } else {
-                    true
-                }
+                self.coin
+                    .as_deref()
+                    .is_none_or(|coin| p.position.coin.eq_ignore_ascii_case(coin))
             })
             .collect();
 
@@ -137,19 +125,26 @@ impl PositionsCmd {
 
             println!("  {} — {}", p.coin, side);
             println!("  Size:           {}", p.szi);
-            println!("  Entry Price:    {}", p.entry_px.map(|e| e.to_string()).unwrap_or_else(|| "N/A".to_string()));
+            println!(
+                "  Entry Price:    {}",
+                p.entry_px
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "N/A".to_string())
+            );
             println!("  Mark Value:     {}", p.position_value);
             println!("  Unrealized PnL: {}", p.unrealized_pnl);
-            println!("  Return on Eq:   {}", p.return_on_equity * Decimal::from(100));
+            println!(
+                "  Return on Eq:   {}",
+                p.return_on_equity * Decimal::from(100)
+            );
             println!("  Margin Used:    {}", p.margin_used);
             if let Some(liq_px) = p.liquidation_px {
                 println!("  LiquidationPx:  {}", liq_px);
             }
-            let lev_type = match p.leverage.leverage_type {
-                hypersdk::hypercore::types::LeverageType::Cross => "cross",
-                hypersdk::hypercore::types::LeverageType::Isolated => "isolated",
-            };
-            println!("  Leverage:       {}x ({})", p.leverage.value, lev_type);
+            println!(
+                "  Leverage:       {}x ({})",
+                p.leverage.value, p.leverage.leverage_type
+            );
             println!(
                 "  Funding:        all_time={} since_open={} since_change={}",
                 p.cum_funding.all_time, p.cum_funding.since_open, p.cum_funding.since_change
@@ -158,10 +153,7 @@ impl PositionsCmd {
         }
 
         // Summary
-        let total_pnl: Decimal = positions
-            .iter()
-            .map(|p| &p.position.unrealized_pnl)
-            .sum();
+        let total_pnl: Decimal = positions.iter().map(|p| &p.position.unrealized_pnl).sum();
         let total_value: Decimal = positions.iter().map(|p| &p.position.position_value).sum();
         println!("{}", "=".repeat(45));
         println!("Total unrealized PnL: {}", total_pnl);
@@ -213,14 +205,14 @@ impl PositionsCmd {
             .iter()
             .map(|p| {
                 let lev_val = p.position.leverage.value;
-                let lev_type_str = match p.position.leverage.leverage_type {
-                    hypersdk::hypercore::types::LeverageType::Cross => "cross",
-                    hypersdk::hypercore::types::LeverageType::Isolated => "isolated",
-                };
                 PositionOutput {
                     coin: p.position.coin.clone(),
                     size: p.position.szi,
-                    side: if p.position.is_long() { "long".to_string() } else { "short".to_string() },
+                    side: if p.position.is_long() {
+                        "long".to_string()
+                    } else {
+                        "short".to_string()
+                    },
                     entry_price: p.position.entry_px,
                     current_value: p.position.position_value,
                     unrealized_pnl: p.position.unrealized_pnl,
@@ -228,7 +220,7 @@ impl PositionsCmd {
                     liquidation_px: p.position.liquidation_px,
                     margin_used: p.position.margin_used,
                     leverage: LeverageOutput {
-                        r#type: lev_type_str.to_string(),
+                        r#type: p.position.leverage.leverage_type.to_string(),
                         value: lev_val,
                     },
                     cum_funding: CumFundingOutput {

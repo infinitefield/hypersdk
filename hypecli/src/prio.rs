@@ -32,6 +32,7 @@ use rust_decimal::prelude::FromPrimitive;
 use crate::action::ActionArgs;
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum PrioCmd {
     /// Query current Dutch auction prices for all 5 slots.
     ///
@@ -179,7 +180,8 @@ impl BidCmd {
 
         let bid = if current > 0 { current + 1 } else { max_gas };
 
-        self.signer
+        if self
+            .signer
             .execute_default(client, |_, _| {
                 Action::GossipPriorityBid(GossipPriorityBid {
                     slot_id: self.slot,
@@ -187,8 +189,10 @@ impl BidCmd {
                     max_gas: bid,
                 })
             })
-            .await?;
-        println!("-- Bid {} on slot {}", fmt_wei(bid, decimals), self.slot);
+            .await?
+        {
+            println!("-- Bid {} on slot {}", fmt_wei(bid, decimals), self.slot);
+        }
 
         Ok(())
     }

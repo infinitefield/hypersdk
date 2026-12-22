@@ -10,6 +10,7 @@ mod orders;
 mod orders_list;
 mod outcome;
 mod positions;
+mod presign;
 mod prio;
 mod send;
 mod subscribe;
@@ -17,6 +18,7 @@ mod to_multisig;
 mod trezor;
 mod twap;
 mod utils;
+mod validator;
 mod vault;
 
 use account::AccountCmd;
@@ -32,11 +34,13 @@ use orders::OrderCmd;
 use orders_list::OrdersCmd;
 use outcome::OutcomeCmd;
 use positions::PositionsCmd;
+use presign::SubmitCmd;
 use prio::PrioCmd;
 use send::SendCmd;
 use subscribe::SubscribeCmd;
 use to_multisig::ToMultiSigCmd;
 use twap::TwapCmd;
+use validator::ValidatorCmd;
 use vault::VaultCmd;
 
 /// Main CLI structure for hypecli - A command-line interface for Hyperliquid.
@@ -94,11 +98,16 @@ enum Command {
     /// Subscribe to real-time WebSocket data feeds
     #[command(subcommand)]
     Subscribe(SubscribeCmd),
+    /// Submit a presigned ActionRequest JSON payload to the exchange
+    Submit(SubmitCmd),
     /// Send assets between accounts, DEXes, or subaccounts
     Send(SendCmd),
     /// Vault deposit and withdrawal commands
     #[command(subcommand)]
     Vault(VaultCmd),
+    /// Validator management, consensus signer rotation, staking, and agent operations
+    #[command(subcommand)]
+    Validator(ValidatorCmd),
     /// Query open perpetual positions for a user
     Positions(PositionsCmd),
     /// Query historical orders or trade fills
@@ -130,8 +139,10 @@ impl Command {
             Self::Order(cmd) => cmd.run().await,
             Self::Outcome(cmd) => cmd.run().await,
             Self::Subscribe(cmd) => cmd.run().await,
+            Self::Submit(cmd) => cmd.run().await,
             Self::Send(cmd) => cmd.run().await,
             Self::Vault(cmd) => cmd.run().await,
+            Self::Validator(cmd) => cmd.run().await,
             Self::Positions(cmd) => cmd.run().await,
             Self::Orders(cmd) => cmd.run().await,
             Self::Prio(cmd) => cmd.run().await,
@@ -147,9 +158,15 @@ pub struct SignerArgs {
     /// for L1 actions such as orders and outcome operations.
     #[arg(long, conflicts_with_all = ["trezor_path", "trezor_index"])]
     pub private_key: Option<String>,
-    /// Foundry keystore.
-    #[arg(long, env = "HYPECLI_KEYSTORE", conflicts_with_all = ["trezor_path", "trezor_index"])]
-    pub keystore: Option<String>,
+    /// Foundry keystore. Repeat it, or separate names with commas, to sign a
+    /// multisig action with several keystores at once.
+    #[arg(
+        long,
+        env = "HYPECLI_KEYSTORE",
+        value_delimiter = ',',
+        conflicts_with_all = ["trezor_path", "trezor_index"]
+    )]
+    pub keystore: Vec<String>,
     /// Keystore password. Otherwise it'll be prompted.
     #[arg(long, env = "HYPECLI_PASSWORD")]
     pub password: Option<String>,
@@ -206,8 +223,12 @@ Commands that modify state (orders, transfers, etc.) require authentication via 
   --trezor-path <PATH>  Select a full Trezor derivation path directly
   --trezor-scan-limit <N>  Search N addresses locally from a Trezor xpub (default: 10)
 
-Orders, sends, Earn, vault transfers, outcome operations, DEX deployer actions, and priority
-bids support Ledger and Trezor. Add --multi-sig-addr <ADDRESS> for multisig and --local to require local signers.
+Orders, sends, Earn, vault transfers, outcome operations, DEX deployer actions, validator
+operations, and priority bids support Ledger and Trezor. Add --multi-sig-addr <ADDRESS> for
+multisig and --local to require local signers. Add --presign <NONCE_OR_UTC_TIME> (unix ms or
+UTC time like "2026-12-01 20:30:30") to emit the signed ActionRequest JSON without submitting,
+optionally with --curl to print a curl command. Submit later with `hypecli submit <FILE>` (or
+stdin).
 Automated TWAP requires a private key or keystore for continuous signing.
 
 Agent (API wallet) private keys are accepted for L1 actions (orders, TWAP, vault transfers,
@@ -490,6 +511,66 @@ Cancel a HIP-3* User's Orders and TWAPs (testnet-only):
 
 Show a User's HIP-3* State:
   hypecli dex star-state <ADDRESS> --chain testnet
+
+VALIDATOR COMMANDS
+------------------
+
+Hyperliquid validators use a cold `validator` wallet (staked HYPE, profile, rewards; supports
+--multi-sig-addr) and a single-key hot consensus `signer` wallet (`node_config.json`, jailing).
+Staking amounts are specified in HYPE (`1 HYPE = 10^8 wei`).
+
+List Validators or Inspect One Validator:
+  hypecli validator list
+  hypecli validator list --active-only
+  hypecli validator info infinitefield.xyz
+  hypecli validator info <VALIDATOR_ADDRESS>
+
+Rotate Consensus Signer (Single-Signer or Multi-Sig):
+  hypecli validator rotate-signer \
+    --multi-sig-addr <VALIDATOR_MULTISIG> \
+    --keystore my-wallet \
+    --new-signer <NEW_HOT_SIGNER_ADDRESS>
+
+  Preserves the validator's current `unjailed` status from `validatorSummaries` unless
+  --unjailed or --jail is passed explicitly.
+
+Change Validator Profile:
+  hypecli validator change-profile \
+    --multi-sig-addr <VALIDATOR_MULTISIG> \
+    --keystore my-wallet \
+    --ip 203.0.113.10 \
+    --name my-validator \
+    --description "Validator node" \
+    --commission-bps 100
+
+  Also accepts --disable-delegations, --enable-delegations, --new-signer, --unjailed, --jail.
+
+Register or Unregister a Validator:
+  hypecli validator register \
+    --multi-sig-addr <VALIDATOR_MULTISIG> \
+    --keystore my-wallet \
+    --ip 203.0.113.10 \
+    --name my-validator \
+    --description "Validator node" \
+    --commission-bps 100 \
+    --consensus-signer <HOT_SIGNER_ADDRESS> \
+    --initial-stake 10000
+
+  hypecli validator unregister --multi-sig-addr <VALIDATOR_MULTISIG> --keystore my-wallet
+
+Jail or Unjail from the Consensus Signer Hot Key:
+  hypecli validator jail --private-key <HOT_SIGNER_KEY>
+  hypecli validator unjail --private-key <HOT_SIGNER_KEY>
+
+Staking Deposits, Withdrawals, and Delegations:
+  hypecli validator stake-deposit --multi-sig-addr <ADDR> --keystore my-wallet --amount 100
+  hypecli validator stake-withdraw --multi-sig-addr <ADDR> --keystore my-wallet --amount 100
+  hypecli validator delegate --multi-sig-addr <ADDR> --keystore my-wallet --validator <VAL> --amount 100
+  hypecli validator undelegate --multi-sig-addr <ADDR> --keystore my-wallet --validator <VAL> --amount 100
+
+Approve/Rotate Validator Agent Wallet or Vote AQA Rate:
+  hypecli validator approve-agent --multi-sig-addr <ADDR> --keystore my-wallet --agent <AGENT> --name publisher
+  hypecli validator vote-rate --private-key <AGENT_OR_VAL_KEY> --rate 0.04
 
 MULTI-SIG COMMANDS
 ------------------

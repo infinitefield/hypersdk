@@ -123,43 +123,18 @@ pub struct LimitOrderCmd {
 
 impl LimitOrderCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        let client = HttpClient::new(self.chain);
-
-        let asset_index = resolve_asset(&client, &self.asset).await?;
-
-        let cloid = parse_cloid(self.cloid.as_deref())?;
-
-        println!(
-            "Placing limit order for {} (index {})",
-            self.asset, asset_index
-        );
-        println!("CLOID: 0x{}", hex::encode(cloid.as_slice()));
-
-        let order = OrderRequest {
-            asset: asset_index,
-            is_buy: self.side.is_buy(),
+        NewOrder {
+            kind: "limit",
+            asset: &self.asset,
+            side: self.side,
             limit_px: self.price,
             sz: self.size,
             reduce_only: self.reduce_only,
-            order_type: OrderTypePlacement::Limit {
-                tif: self.tif.into(),
-            },
-            cloid,
-        };
-
-        let batch = BatchOrder {
-            orders: vec![order],
-            grouping: OrderGrouping::Na,
-            builder: None,
-        };
-
-        let response = self
-            .signer
-            .execute(client, |_, _| Action::Order(batch))
-            .await?;
-        print_statuses(response, false)?;
-
-        Ok(())
+            tif: self.tif.into(),
+            cloid: self.cloid.as_deref(),
+        }
+        .place(&self.signer)
+        .await
     }
 }
 
@@ -200,28 +175,57 @@ pub struct MarketOrderCmd {
 
 impl MarketOrderCmd {
     pub async fn run(self) -> anyhow::Result<()> {
-        let client = HttpClient::new(self.chain);
-
-        let asset_index = resolve_asset(&client, &self.asset).await?;
-
-        let cloid = parse_cloid(self.cloid.as_deref())?;
-
-        println!(
-            "Placing market order for {} (index {})",
-            self.asset, asset_index
-        );
-        println!("CLOID: 0x{}", hex::encode(cloid.as_slice()));
-
         // Market orders use FrontendMarket TIF with a slippage price
-        let order = OrderRequest {
-            asset: asset_index,
-            is_buy: self.side.is_buy(),
+        NewOrder {
+            kind: "market",
+            asset: &self.asset,
+            side: self.side,
             limit_px: self.slippage_price,
             sz: self.size,
             reduce_only: self.reduce_only,
-            order_type: OrderTypePlacement::Limit {
-                tif: TimeInForce::FrontendMarket,
-            },
+            tif: TimeInForce::FrontendMarket,
+            cloid: self.cloid.as_deref(),
+        }
+        .place(&self.signer)
+        .await
+    }
+}
+
+/// A single limit or market order, before its asset name is resolved.
+struct NewOrder<'a> {
+    /// "limit" or "market", for the header line.
+    kind: &'static str,
+    asset: &'a str,
+    side: Side,
+    limit_px: Decimal,
+    sz: Decimal,
+    reduce_only: bool,
+    tif: TimeInForce,
+    /// Parsed as a CLOID, or a random one when absent.
+    cloid: Option<&'a str>,
+}
+
+impl NewOrder<'_> {
+    async fn place(self, signer: &ActionArgs) -> anyhow::Result<()> {
+        let client = HttpClient::new(signer.chain);
+
+        let asset_index = resolve_asset(&client, self.asset).await?;
+
+        let cloid = parse_cloid(self.cloid)?;
+
+        signer.log(format_args!(
+            "Placing {} order for {} (index {})",
+            self.kind, self.asset, asset_index
+        ));
+        signer.log(format_args!("CLOID: 0x{}", hex::encode(cloid.as_slice())));
+
+        let order = OrderRequest {
+            asset: asset_index,
+            is_buy: self.side.is_buy(),
+            limit_px: self.limit_px,
+            sz: self.sz,
+            reduce_only: self.reduce_only,
+            order_type: OrderTypePlacement::Limit { tif: self.tif },
             cloid,
         };
 
@@ -231,12 +235,9 @@ impl MarketOrderCmd {
             builder: None,
         };
 
-        let response = self
-            .signer
-            .execute(client, |_, _| Action::Order(batch))
-            .await?;
-        print_statuses(response, false)?;
-
+        if let Some(response) = signer.execute(client, |_, _| Action::Order(batch)).await? {
+            print_statuses(response, false)?;
+        }
         Ok(())
     }
 }
@@ -281,7 +282,10 @@ impl CancelOrderCmd {
 
         let action = if let Some(cloid) = &self.cloid {
             let cloid_bytes = parse_cloid_required(cloid)?;
-            println!("Canceling {} order with CLOID {}", self.asset, cloid);
+            self.signer.log(format_args!(
+                "Canceling {} order with CLOID {}",
+                self.asset, cloid
+            ));
             Action::CancelByCloid(BatchCancelCloid {
                 cancels: vec![CancelByCloid {
                     asset: asset_index as u32,
@@ -291,7 +295,10 @@ impl CancelOrderCmd {
             })
         } else {
             let oid = self.oid.expect("validated above");
-            println!("Canceling {} order with OID {}", self.asset, oid);
+            self.signer.log(format_args!(
+                "Canceling {} order with OID {}",
+                self.asset, oid
+            ));
             Action::Cancel(BatchCancel {
                 cancels: vec![Cancel {
                     asset: asset_index,
@@ -300,8 +307,9 @@ impl CancelOrderCmd {
                 fast: false,
             })
         };
-        let response = self.signer.execute(client, |_, _| action).await?;
-        print_statuses(response, true)?;
+        if let Some(response) = self.signer.execute(client, |_, _| action).await? {
+            print_statuses(response, true)?;
+        }
 
         Ok(())
     }
