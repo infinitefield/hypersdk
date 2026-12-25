@@ -788,12 +788,12 @@ pub enum Incoming {
     ),
     /// Perp asset contexts for every perp DEX, as `(dex, ctxs)` pairs.
     ///
-    /// The main perp DEX is `""`. Each `ctxs` is in the order of that DEX's universe, and an
-    /// asset with no changes is an empty [`PerpAssetCtxUpdate`]. The first message is a
-    /// snapshot; fold later ones into it with [`PerpAssetCtxUpdate::merge`].
+    /// The main perp DEX is `""`. Match pairs by DEX name, not by position: they arrive sorted
+    /// by name, not in `perpDexs` order, so a new DEX can shift the ones after it.
     ///
-    /// Hyperliquid sends this channel as base64-encoded raw-DEFLATE JSON. The SDK
-    /// decodes it before exposing the list.
+    /// Each `ctxs` is in the order of that DEX's universe, and an asset with no changes is an
+    /// empty [`PerpAssetCtxUpdate`]. The first message is a snapshot; fold later ones into it
+    /// with [`PerpAssetCtxUpdate::merge`], growing the stored `ctxs` when an update is longer.
     Pac(
         #[serde(deserialize_with = "deserialize_base64_deflate_json")]
         Vec<(String, Vec<PerpAssetCtxUpdate>)>,
@@ -803,8 +803,8 @@ pub enum Incoming {
     /// The first message is a snapshot. Later messages contain only the coins that changed;
     /// fold them in with [`SpotAssetCtxUpdate::merge`].
     ///
-    /// Hyperliquid sends this channel as base64-encoded raw-DEFLATE JSON. The SDK
-    /// decodes it before exposing the map.
+    /// The feed does not report removed coins: drop settled outcome coins with [`Subscription::OutcomeMetaUpdates`],
+    /// and clear the map on each `Event::Connected` so that the new snapshot replaces it.
     Sac(
         #[serde(deserialize_with = "deserialize_base64_deflate_json")]
         HashMap<String, SpotAssetCtxUpdate>,
@@ -3641,7 +3641,9 @@ pub struct SpotAssetCtxUpdate {
 impl SpotAssetCtxUpdate {
     /// Overwrites the fields present in `update` and keeps the rest.
     ///
-    /// A snapshot carries every field, so merging the one sent after a reconnect is safe.
+    /// This updates a single coin and cannot tell that one is gone. After a reconnect, clear
+    /// the map before applying the new snapshot, or coins that settled while disconnected
+    /// stay in it. See [`Incoming::Sac`].
     pub fn merge(&mut self, update: &Self) {
         let Self {
             prev_day_px,
@@ -5473,24 +5475,25 @@ mod tests {
                 other => panic!("expected Incoming::Pac, got {other:?}"),
             }
         });
-        let [mut state, changes, unchanged] = frames;
+        let [snapshot, changes, unchanged] = frames;
 
-        assert_eq!(state[0].0, "");
-        assert_eq!(state[1].0, "xyz");
-        assert_eq!(state[1].1[0].mid_px, Some(Some(dec!(1.5))));
+        let mut state: HashMap<_, _> = snapshot.into_iter().collect();
+        assert_eq!(state["xyz"][0].mid_px, Some(Some(dec!(1.5))));
         assert_eq!(changes[0].1[0].mid_px, None);
         assert_eq!(changes[1].1[0].mid_px, Some(None));
         assert_eq!(unchanged[0].1[0], PerpAssetCtxUpdate::default());
 
-        for update in [changes, unchanged] {
-            for ((_, ctxs), (_, updates)) in state.iter_mut().zip(&update) {
-                for (ctx, update) in ctxs.iter_mut().zip(updates) {
-                    ctx.merge(update);
-                }
+        for (dex, updates) in changes.into_iter().chain(unchanged) {
+            let ctxs = state.entry(dex).or_default();
+            if ctxs.len() < updates.len() {
+                ctxs.resize_with(updates.len(), Default::default);
+            }
+            for (ctx, update) in ctxs.iter_mut().zip(&updates) {
+                ctx.merge(update);
             }
         }
         assert_eq!(
-            state[0].1[0],
+            state[""][0],
             PerpAssetCtxUpdate {
                 funding: Some(dec!(0.0000125)),
                 open_interest: Some(dec!(50018.52836)),
@@ -5503,7 +5506,7 @@ mod tests {
             }
         );
         // An explicit null clears the mid; the empty update after it keeps it cleared.
-        assert_eq!(state[1].1[0].mid_px, Some(None));
+        assert_eq!(state["xyz"][0].mid_px, Some(None));
     }
 
     #[test]
@@ -7085,6 +7088,7 @@ mod tests {
             ws.subscribe(sub.clone());
 
             let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                let mut snapshot_seen = false;
                 while let Some(event) = ws.next().await {
                     match event {
                         // Anything that is not the subscribe ack is the feed's own payload,
@@ -7094,6 +7098,11 @@ mod tests {
                         Event::Message(Incoming::Ping | Incoming::Pong) => continue,
                         // `l2` opens with a snapshot; wait for an update to check its decoding.
                         Event::Message(Incoming::L2(L2::Snapshot(_))) => continue,
+                        // So do `pac` and `sac`, but only their position tells the snapshot apart.
+                        Event::Message(Incoming::Pac(_) | Incoming::Sac(_)) if !snapshot_seen => {
+                            snapshot_seen = true;
+                            continue;
+                        }
                         Event::Message(msg) => return Ok(msg),
                         _ => continue,
                     }
