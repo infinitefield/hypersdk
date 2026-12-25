@@ -59,6 +59,8 @@ impl Connection {
 | `ActiveAssetCtx { coin }` | `ActiveAssetCtx { coin, ctx: AssetContext }` (`funding`, `open_interest`, `mark_px`, `oracle_px`, `mid_px`, …); `Incoming::ActiveSpotAssetCtx` models the spot form |
 | `AssetCtxs { dex }` / `SpotAssetCtxs` / `AllDexsAssetCtxs` | `AssetCtxs { dex, ctxs }` / `SpotAssetCtxs(..)` / `AllDexsAssetCtxs { ctxs }` |
 | `FastAssetCtxs` | `FastAssetCtxs(HashMap<String, FastAssetCtx>)` — first message is a snapshot, then changes only |
+| `Pac` | `Pac(Vec<(String, Vec<PerpAssetCtxUpdate>)>)` — every perp dex, `ctxs` in universe order; snapshot, then changed fields only (`merge` them in) |
+| `Sac` | `Sac(HashMap<String, SpotAssetCtxUpdate>)` — spot by coin; snapshot, then changed coins and fields only (`merge` them in) |
 | `OrderUpdates { user }` | `OrderUpdates(Vec<OrderUpdate<WsBasicOrder>>)` |
 | `UserFills { user }` | `UserFills { is_snapshot, user, fills: Vec<Fill> }` |
 | `UserEvents { user }` | `UserEvents(UserEvent)` — `Fills`, `Funding`, `Liquidation`, `NonUserCancel`, `Unknown` |

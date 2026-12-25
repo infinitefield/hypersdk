@@ -421,6 +421,8 @@ pub enum PostResponsePayload {
 /// | [`Candle`](Self::Candle) | [`Incoming::Candle`] | Candlestick (OHLCV) data |
 /// | [`AllMids`](Self::AllMids) | [`Incoming::AllMids`] | Mid prices for all markets |
 /// | [`FastAssetCtxs`](Self::FastAssetCtxs) | [`Incoming::FastAssetCtxs`] | Low-latency mark/mid price updates |
+/// | [`Pac`](Self::Pac) | [`Incoming::Pac`] | Perp asset contexts for every DEX, snapshot then changes |
+/// | [`Sac`](Self::Sac) | [`Incoming::Sac`] | Spot asset contexts, snapshot then changes |
 ///
 /// # User-Specific Subscriptions
 ///
@@ -597,6 +599,12 @@ pub enum Subscription {
     /// Low-latency mark/mid price updates for all assets
     #[display("fastAssetCtxs")]
     FastAssetCtxs,
+    /// Perp asset contexts for every perp DEX: a snapshot, then only the fields that changed
+    #[display("pac")]
+    Pac,
+    /// Spot asset contexts: a snapshot, then only the coins and fields that changed
+    #[display("sac")]
+    Sac,
     /// Outcome market metadata updates
     #[display("outcomeMetaUpdates")]
     OutcomeMetaUpdates,
@@ -623,6 +631,8 @@ pub enum Subscription {
 /// - **UserTwapHistory**: TWAP status history updates for a user
 /// - **ActiveAssetData**: User leverage and limits for a specific perp asset
 /// - **FastAssetCtxs**: Low-latency mark/mid price updates for all assets
+/// - **Pac**: Perp asset context changes across all DEXs
+/// - **Sac**: Spot asset context changes
 /// - **WebData2**: Frontend-style aggregate user snapshot
 /// - **Ping/Pong**: Heartbeat messages
 ///
@@ -775,6 +785,29 @@ pub enum Incoming {
     FastAssetCtxs(
         #[serde(deserialize_with = "deserialize_base64_deflate_json")]
         HashMap<String, FastAssetCtx>,
+    ),
+    /// Perp asset contexts for every perp DEX, as `(dex, ctxs)` pairs.
+    ///
+    /// The main perp DEX is `""`. Each `ctxs` is in the order of that DEX's universe, and an
+    /// asset with no changes is an empty [`PerpAssetCtxUpdate`]. The first message is a
+    /// snapshot; fold later ones into it with [`PerpAssetCtxUpdate::merge`].
+    ///
+    /// Hyperliquid sends this channel as base64-encoded raw-DEFLATE JSON. The SDK
+    /// decodes it before exposing the list.
+    Pac(
+        #[serde(deserialize_with = "deserialize_base64_deflate_json")]
+        Vec<(String, Vec<PerpAssetCtxUpdate>)>,
+    ),
+    /// Spot asset contexts by coin.
+    ///
+    /// The first message is a snapshot. Later messages contain only the coins that changed;
+    /// fold them in with [`SpotAssetCtxUpdate::merge`].
+    ///
+    /// Hyperliquid sends this channel as base64-encoded raw-DEFLATE JSON. The SDK
+    /// decodes it before exposing the map.
+    Sac(
+        #[serde(deserialize_with = "deserialize_base64_deflate_json")]
+        HashMap<String, SpotAssetCtxUpdate>,
     ),
     /// Outcome markets created and settled.
     OutcomeMetaUpdates(Vec<OutcomeMetaUpdate>),
@@ -3509,6 +3542,124 @@ pub struct WsSpotAssetCtx {
     pub total_supply: Option<Decimal>,
 }
 
+/// Perp asset context from the `pac` WebSocket subscription.
+///
+/// `None` means the field did not change since the previous message.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerpAssetCtxUpdate {
+    /// Hourly funding rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding: Option<Decimal>,
+    /// Open interest in base units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_interest: Option<Decimal>,
+    /// Price 24 hours ago.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_day_px: Option<Decimal>,
+    /// 24h notional volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_ntl_vlm: Option<Decimal>,
+    /// 24h base volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_base_vlm: Option<Decimal>,
+    /// Oracle price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_px: Option<Decimal>,
+    /// Mark price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_px: Option<Decimal>,
+    /// Mid price.
+    ///
+    /// `Some(None)` means the book has no mid, which the exchange sends as an explicit `null`.
+    #[serde(
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mid_px: Option<Option<Decimal>>,
+}
+
+impl PerpAssetCtxUpdate {
+    /// Overwrites the fields present in `update` and keeps the rest.
+    ///
+    /// A snapshot carries every field, so merging the one sent after a reconnect is safe.
+    pub fn merge(&mut self, update: &Self) {
+        let Self {
+            funding,
+            open_interest,
+            prev_day_px,
+            day_ntl_vlm,
+            day_base_vlm,
+            oracle_px,
+            mark_px,
+            mid_px,
+        } = update;
+        self.funding = funding.or(self.funding);
+        self.open_interest = open_interest.or(self.open_interest);
+        self.prev_day_px = prev_day_px.or(self.prev_day_px);
+        self.day_ntl_vlm = day_ntl_vlm.or(self.day_ntl_vlm);
+        self.day_base_vlm = day_base_vlm.or(self.day_base_vlm);
+        self.oracle_px = oracle_px.or(self.oracle_px);
+        self.mark_px = mark_px.or(self.mark_px);
+        self.mid_px = mid_px.or(self.mid_px);
+    }
+}
+
+/// Spot asset context from the `sac` WebSocket subscription.
+///
+/// `None` means the field did not change since the previous message.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotAssetCtxUpdate {
+    /// Price 24 hours ago.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_day_px: Option<Decimal>,
+    /// 24h notional volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_ntl_vlm: Option<Decimal>,
+    /// 24h base volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_base_vlm: Option<Decimal>,
+    /// Mark price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_px: Option<Decimal>,
+    /// Mid price.
+    ///
+    /// `Some(None)` means the book has no mid, which the exchange sends as an explicit `null`.
+    #[serde(
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mid_px: Option<Option<Decimal>>,
+    /// Circulating supply of the base token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circulating_supply: Option<Decimal>,
+}
+
+impl SpotAssetCtxUpdate {
+    /// Overwrites the fields present in `update` and keeps the rest.
+    ///
+    /// A snapshot carries every field, so merging the one sent after a reconnect is safe.
+    pub fn merge(&mut self, update: &Self) {
+        let Self {
+            prev_day_px,
+            day_ntl_vlm,
+            day_base_vlm,
+            mark_px,
+            mid_px,
+            circulating_supply,
+        } = update;
+        self.prev_day_px = prev_day_px.or(self.prev_day_px);
+        self.day_ntl_vlm = day_ntl_vlm.or(self.day_ntl_vlm);
+        self.day_base_vlm = day_base_vlm.or(self.day_base_vlm);
+        self.mark_px = mark_px.or(self.mark_px);
+        self.mid_px = mid_px.or(self.mid_px);
+        self.circulating_supply = circulating_supply.or(self.circulating_supply);
+    }
+}
+
 /// Spot asset context.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -4813,6 +4964,8 @@ pub(super) enum InfoRequest {
 
 #[cfg(test)]
 mod tests {
+    use rust_decimal::dec;
+
     use super::*;
     use crate::hypercore::types::api::Response;
 
@@ -4966,6 +5119,14 @@ mod tests {
 
         let json = serde_json::to_value(&sub).unwrap();
         assert_eq!(json, serde_json::json!({ "type": "fastAssetCtxs" }));
+        assert_eq!(
+            serde_json::to_string(&Subscription::Pac).unwrap(),
+            r#"{"type":"pac"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Subscription::Sac).unwrap(),
+            r#"{"type":"sac"}"#
+        );
         let deserialized: Subscription = serde_json::from_value(json).unwrap();
         assert_eq!(sub, deserialized);
     }
@@ -5237,6 +5398,8 @@ mod tests {
             Subscription::UserHistoricalOrders { user },
             Subscription::AssetCtxs { dex: None },
             Subscription::SpotAssetCtxs,
+            Subscription::Pac,
+            Subscription::Sac,
         ];
 
         for sub in subs {
@@ -5294,6 +5457,85 @@ mod tests {
             }
             _ => assert!(false, "Expected Incoming::FastAssetCtxs"),
         }
+    }
+
+    #[test]
+    fn test_incoming_pac_decodes_and_merges() {
+        let frames = [
+            "ZY+xDoIwEIbf5WbStPWuFEfj4mKcXAhDI9UYoRpEAxrf3UIBTejW7+/9/S5NAaL0DceHy8/uBEvgjPsjJEEE15t1G1fbyt5rH5HnmiGRlD68Vfa5Nu2u8Qlq5Anjnuam3dbFvig9lbGKFzrmImYcSXGUMulaK3MobJhLFgr7udJUlxGhCuicT4QYhfKVudvQTqQ1MiWQy94YPlkWpdC0r/lG810C/N9BjF9M/sPgTzc8mVSH66Ap5opdgbfKvg==",
+            "i45WUtKJrlbKL0jN88wrSS1KLS5RslIyNTAwtNAzNbIwNlPSUcpNLMoOqAAKm1gam5jrGSjVxsbqRCtVVFaB9eZmpoBk80pzcoASsQA=",
+            "i45WUtKJrq6NjdWJVqqorIJyYgE=",
+        ]
+        .map(|data| {
+            let json = format!(r#"{{"channel":"pac","data":"{data}"}}"#);
+            match serde_json::from_str(&json).unwrap() {
+                Incoming::Pac(dexs) => dexs,
+                other => panic!("expected Incoming::Pac, got {other:?}"),
+            }
+        });
+        let [mut state, changes, unchanged] = frames;
+
+        assert_eq!(state[0].0, "");
+        assert_eq!(state[1].0, "xyz");
+        assert_eq!(state[1].1[0].mid_px, Some(Some(dec!(1.5))));
+        assert_eq!(changes[0].1[0].mid_px, None);
+        assert_eq!(changes[1].1[0].mid_px, Some(None));
+        assert_eq!(unchanged[0].1[0], PerpAssetCtxUpdate::default());
+
+        for update in [changes, unchanged] {
+            for ((_, ctxs), (_, updates)) in state.iter_mut().zip(&update) {
+                for (ctx, update) in ctxs.iter_mut().zip(updates) {
+                    ctx.merge(update);
+                }
+            }
+        }
+        assert_eq!(
+            state[0].1[0],
+            PerpAssetCtxUpdate {
+                funding: Some(dec!(0.0000125)),
+                open_interest: Some(dec!(50018.52836)),
+                prev_day_px: Some(dec!(48409.0)),
+                day_ntl_vlm: Some(dec!(2767387017.045604229)),
+                day_base_vlm: Some(dec!(55884.6140200001)),
+                oracle_px: Some(dec!(49364.0)),
+                mark_px: Some(dec!(49347.0)),
+                mid_px: Some(Some(dec!(49345.5))),
+            }
+        );
+        // An explicit null clears the mid; the empty update after it keeps it cleared.
+        assert_eq!(state[1].1[0].mid_px, Some(None));
+    }
+
+    #[test]
+    fn test_incoming_sac_decodes_and_merges() {
+        let frames = [
+            "q1ZyMFSyqlYqKEotc0msDKhQslIy0DMyVdJRSkms9CvJCcvJBQsZAEVyE4uykVXkZqaAuHmlOTlg5U6JxanI6pMzi5JLcxJLMvPSg0sLCnIqgTKGhkYWQMnaWgA=",
+            "q1ZyMFSyqlbKTSzKDqhQslIy0DOyMDI3U9JRys1MQRIxNlWqrQUA",
+        ]
+        .map(|data| {
+            let json = format!(r#"{{"channel":"sac","data":"{data}"}}"#);
+            match serde_json::from_str(&json).unwrap() {
+                Incoming::Sac(ctxs) => ctxs,
+                other => panic!("expected Incoming::Sac, got {other:?}"),
+            }
+        });
+        let [mut state, changes] = frames;
+
+        assert_eq!(state["@1"].mid_px, Some(None));
+        for (coin, update) in &changes {
+            state.entry(coin.clone()).or_default().merge(update);
+        }
+        assert_eq!(
+            state["@1"],
+            SpotAssetCtxUpdate {
+                prev_day_px: Some(dec!(0.25)),
+                day_ntl_vlm: Some(dec!(0.0)),
+                day_base_vlm: Some(dec!(0.0)),
+                mark_px: Some(dec!(0.28276)),
+                mid_px: Some(Some(dec!(0.282735))),
+                circulating_supply: Some(dec!(1128.0)),
+            }
+        );
     }
 
     #[test]
@@ -6740,6 +6982,8 @@ mod tests {
             Subscription::UserNonFundingLedgerUpdates { user: USER },
             Subscription::AllDexsAssetCtxs,
             Subscription::FastAssetCtxs,
+            Subscription::Pac,
+            Subscription::Sac,
             Subscription::OutcomeMetaUpdates,
         ];
 
@@ -6810,6 +7054,8 @@ mod tests {
             Subscription::SpotAssetCtxs,
             Subscription::AllDexsAssetCtxs,
             Subscription::FastAssetCtxs,
+            Subscription::Pac,
+            Subscription::Sac,
             Subscription::L2Book {
                 coin: "BTC".to_string(),
                 n_sig_figs: None,
