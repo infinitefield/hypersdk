@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added
 
 - WebSocket subscription `l2` through `Subscription::L2` and `Incoming::L2`, plus `L2Book::apply` to apply its updates.
+- WebSocket subscriptions `pac` and `sac` through `Subscription::Pac` / `Incoming::Pac` and `Subscription::Sac` / `Incoming::Sac`, plus `PerpAssetCtxUpdate::merge` and `SpotAssetCtxUpdate::merge` to fold their updates into the snapshot.
 - Agent-signed staking deposit `Action::CDeposit2` (`HttpClient::stake_agent`).
 - `hypecli validator` subcommands (`list`, `info`, `rotate-signer`, `change-profile`, `register`, `unregister`, `jail`, `unjail`, `stake-deposit`, `stake-withdraw`, `delegate`, `undelegate`, `approve-agent`, `vote-rate`) with `--multi-sig-addr` P2P and hardware-wallet multisig support.
 
