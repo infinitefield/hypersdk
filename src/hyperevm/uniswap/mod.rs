@@ -77,7 +77,7 @@ use alloy::{
     transports::TransportError,
 };
 use anyhow::{Context, Result};
-use rust_decimal::{Decimal, MathematicalOps, dec, prelude::ToPrimitive};
+use rust_decimal::{Decimal, MathematicalOps, prelude::ToPrimitive};
 
 use crate::hyperevm::{
     Address, DEFAULT_RPC_URL, DynProvider, ERC20, Provider,
@@ -104,10 +104,17 @@ pub const FEES: [u32; 4] = [
     10_000, // 1%
 ];
 
+/// Uniswap V3 tick bounds (see TickMath.sol).
+const MIN_TICK: i64 = -887_272;
+const MAX_TICK: i64 = 887_272;
+const TICK_BASE: f64 = 1.0001;
+
 #[inline(always)]
 fn tick_to_sqrt_price(tick: i64) -> Decimal {
-    let price = dec!(1.0001).powi(tick);
-    price.sqrt().unwrap()
+    // sqrt(1.0001^tick) = 1.0001^(tick/2). `Decimal::powi` overflows on extreme ticks.
+    let tick = tick.clamp(MIN_TICK, MAX_TICK);
+    let sqrt = TICK_BASE.powf(tick as f64 / 2.0);
+    Decimal::from_f64_retain(sqrt).unwrap_or(Decimal::ZERO)
 }
 
 fn tick_in_range<T: Ord>(tick: T, lower: T, upper: T) -> bool {
@@ -823,5 +830,17 @@ mod tests {
         ] {
             assert_eq!(tick_in_range(tick, -10, 10), expected, "tick {tick}");
         }
+    }
+
+    #[test]
+    fn tick_to_sqrt_price_handles_uniswap_tick_bounds() {
+        use super::{get_amounts_from_liquidity, tick_to_sqrt_price, MAX_TICK, MIN_TICK};
+
+        assert!(tick_to_sqrt_price(0) > Decimal::ZERO);
+        assert!(tick_to_sqrt_price(MIN_TICK) > Decimal::ZERO);
+        assert!(tick_to_sqrt_price(MAX_TICK) > Decimal::ZERO);
+        let (amount0, amount1) = get_amounts_from_liquidity(1_000_000, MIN_TICK, MAX_TICK, 0);
+        assert!(amount0 >= Decimal::ZERO);
+        assert!(amount1 >= Decimal::ZERO);
     }
 }
