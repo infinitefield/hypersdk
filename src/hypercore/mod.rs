@@ -1376,7 +1376,7 @@ pub struct SpotToken {
     pub wei_decimals: i64,
     /// Additional decimal places when represented on EVM.
     ///
-    /// Total EVM decimals = `sz_decimals` + `evm_extra_decimals`.
+    /// Total EVM decimals = `wei_decimals` + `evm_extra_decimals`.
     pub evm_extra_decimals: i64,
 }
 
@@ -1450,11 +1450,11 @@ impl SpotToken {
 
     /// Returns the total decimals for EVM representation.
     ///
-    /// This is the sum of `sz_decimals` and `evm_extra_decimals`.
+    /// This is the sum of `wei_decimals` and `evm_extra_decimals`.
     #[must_use]
     #[inline(always)]
     pub fn total_evm_decimals(&self) -> i64 {
-        self.sz_decimals + self.evm_extra_decimals
+        self.wei_decimals + self.evm_extra_decimals
     }
 
     /// Returns the bridge address for cross-chain transfers.
@@ -1730,6 +1730,34 @@ mod tests {
     use super::*;
     #[cfg(feature = "http")]
     use crate::hypercore;
+
+    /// Decimals from `spotMeta`, checked against `decimals()` of each token's EVM contract.
+    #[test]
+    fn total_evm_decimals_match_the_evm_contract() {
+        for (name, sz_decimals, wei_decimals, evm_extra_decimals, contract_decimals) in [
+            ("PURR", 0, 5, 13, 18),
+            ("UBTC", 5, 10, -2, 8),
+            ("UETH", 4, 9, 9, 18),
+            ("USDT0", 2, 8, -2, 6),
+        ] {
+            let token = SpotToken {
+                name: name.into(),
+                index: 0,
+                token_id: B128::ZERO,
+                evm_contract: None,
+                cross_chain_address: None,
+                sz_decimals,
+                wei_decimals,
+                evm_extra_decimals,
+            };
+            assert_eq!(token.total_evm_decimals(), contract_decimals, "{name}");
+            assert_eq!(
+                token.to_wei(Decimal::ONE),
+                U256::from(10).pow(U256::from(contract_decimals)),
+                "{name}"
+            );
+        }
+    }
 
     #[cfg(feature = "http")]
     #[tokio::test]
