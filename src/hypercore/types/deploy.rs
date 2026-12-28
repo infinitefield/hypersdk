@@ -562,12 +562,6 @@ pub struct PerpDexSchemaInput {
         default
     )]
     pub oracle_updater: Option<Address>,
-    /// Create the DEX as a HIP-3\* venue, with an allowlist and proxied user operations.
-    /// Only settable when the DEX is created. HIP-3\* venues are testnet-only.
-    ///
-    /// Omitted from the request (and from the signing hash) when `false`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_star: bool,
 }
 
 /// Push oracle, mark, and external prices for a DEX.
@@ -1158,7 +1152,6 @@ mod tests {
                         full_name: "zzz".into(),
                         collateral_token: 0,
                         oracle_updater: Some(USER),
-                        is_star: false,
                     }),
                 })),
             ),
@@ -1180,26 +1173,6 @@ mod tests {
             (
                 "perpDeploy/disableDex",
                 Action::PerpDeploy(PerpDeployAction::DisableDex("zzz".into())),
-            ),
-            (
-                "perpDeploy/registerAsset2 isStar",
-                Action::PerpDeploy(PerpDeployAction::RegisterAsset2(RegisterAsset2 {
-                    max_gas: None,
-                    asset_request: RegisterAssetRequest2 {
-                        coin: "ABC".into(),
-                        sz_decimals: 2,
-                        oracle_px: "1.0".into(),
-                        margin_table_id: 50,
-                        margin_mode: MarginMode::Normal,
-                    },
-                    dex: "zzz".into(),
-                    schema: Some(PerpDexSchemaInput {
-                        full_name: "zzz".into(),
-                        collateral_token: 0,
-                        oracle_updater: None,
-                        is_star: true,
-                    }),
-                })),
             ),
             (
                 "perpDeploy/setSubDeployers hip3Star",
@@ -1588,18 +1561,6 @@ mod tests {
             serde_json::to_value(&grant).unwrap()["setSubDeployers"]["subDeployers"][0]["variant"],
             json!({"hip3Star": "modifyApproval"})
         );
-
-        let schema = |is_star| {
-            serde_json::to_value(PerpDexSchemaInput {
-                full_name: "Test".into(),
-                collateral_token: 0,
-                oracle_updater: None,
-                is_star,
-            })
-            .unwrap()
-        };
-        assert_eq!(schema(true)["isStar"], json!(true));
-        assert!(schema(false).get("isStar").is_none());
     }
 
     /// The exchange hashes an unset `maxGas` and `schema` as `null`, as the Python SDK sends
