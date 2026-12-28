@@ -114,7 +114,14 @@ fn tick_to_sqrt_price(tick: i64) -> Decimal {
     // sqrt(1.0001^tick) = 1.0001^(tick/2). `Decimal::powi` overflows on extreme ticks.
     let tick = tick.clamp(MIN_TICK, MAX_TICK);
     let sqrt = TICK_BASE.powf(tick as f64 / 2.0);
-    Decimal::from_f64_retain(sqrt).unwrap_or(Decimal::ZERO)
+    Decimal::from_f64_retain(sqrt).expect("clamped tick sqrt price is finite and fits in Decimal")
+}
+
+#[inline(always)]
+fn tick_to_inv_sqrt_price(tick: i64) -> Decimal {
+    // 1 / sqrt(1.0001^tick) = sqrt(1.0001^(-tick)).
+    // Clamp before negating so i64::MIN cannot overflow.
+    tick_to_sqrt_price(-tick.clamp(MIN_TICK, MAX_TICK))
 }
 
 fn tick_in_range<T: Ord>(tick: T, lower: T, upper: T) -> bool {
@@ -127,27 +134,47 @@ fn get_amounts_from_liquidity(
     tick_lower: i64,
     tick_upper: i64,
     tick_current: i64,
-) -> (Decimal, Decimal) {
-    let liquidity_f64 = Decimal::from(liquidity);
-
-    let sqrt_lower = tick_to_sqrt_price(tick_lower);
-    let sqrt_upper = tick_to_sqrt_price(tick_upper);
-    let sqrt_price = tick_to_sqrt_price(tick_current);
+) -> Result<(Decimal, Decimal)> {
+    let liquidity = i128::try_from(liquidity)
+        .ok()
+        .and_then(|l| Decimal::try_from_i128_with_scale(l, 0).ok())
+        .context("liquidity overflowed Decimal")?;
 
     if tick_current <= tick_lower {
-        let amount0 = liquidity_f64 * (sqrt_upper - sqrt_lower) / (sqrt_upper * sqrt_lower);
-        return (amount0, Decimal::ZERO);
+        let diff = tick_to_inv_sqrt_price(tick_lower)
+            .checked_sub(tick_to_inv_sqrt_price(tick_upper))
+            .context("amount0 sqrt price difference overflowed Decimal")?;
+        let amount0 = liquidity
+            .checked_mul(diff)
+            .context("amount0 overflowed Decimal")?;
+        return Ok((amount0, Decimal::ZERO));
     }
 
     if tick_current >= tick_upper {
-        let amount1 = liquidity_f64 * (sqrt_upper - sqrt_lower);
-        return (Decimal::ZERO, amount1);
+        let diff = tick_to_sqrt_price(tick_upper)
+            .checked_sub(tick_to_sqrt_price(tick_lower))
+            .context("amount1 sqrt price difference overflowed Decimal")?;
+        let amount1 = liquidity
+            .checked_mul(diff)
+            .context("amount1 overflowed Decimal")?;
+        return Ok((Decimal::ZERO, amount1));
     }
 
-    let amount0 = liquidity_f64 * (sqrt_upper - sqrt_price) / (sqrt_upper * sqrt_price);
-    let amount1 = liquidity_f64 * (sqrt_price - sqrt_lower);
+    let diff0 = tick_to_inv_sqrt_price(tick_current)
+        .checked_sub(tick_to_inv_sqrt_price(tick_upper))
+        .context("amount0 sqrt price difference overflowed Decimal")?;
+    let amount0 = liquidity
+        .checked_mul(diff0)
+        .context("amount0 overflowed Decimal")?;
 
-    (amount0, amount1)
+    let diff1 = tick_to_sqrt_price(tick_current)
+        .checked_sub(tick_to_sqrt_price(tick_lower))
+        .context("amount1 sqrt price difference overflowed Decimal")?;
+    let amount1 = liquidity
+        .checked_mul(diff1)
+        .context("amount1 overflowed Decimal")?;
+
+    Ok((amount0, amount1))
 }
 
 /// Converts a price to Uniswap's sqrtPriceLimitX96 format.
@@ -517,7 +544,7 @@ where
                 pos.tickLower.try_into()?,
                 pos.tickUpper.try_into()?,
                 slot0.tick.try_into()?,
-            );
+            )?;
 
             let amount0_in_token = amount0_raw / Decimal::TEN.powi(decimals0 as i64);
             let amount1_in_token = amount1_raw / Decimal::TEN.powi(decimals1 as i64);
@@ -834,13 +861,65 @@ mod tests {
 
     #[test]
     fn tick_to_sqrt_price_handles_uniswap_tick_bounds() {
-        use super::{get_amounts_from_liquidity, tick_to_sqrt_price, MAX_TICK, MIN_TICK};
+        use super::{MAX_TICK, MIN_TICK, get_amounts_from_liquidity, tick_to_sqrt_price};
 
-        assert!(tick_to_sqrt_price(0) > Decimal::ZERO);
-        assert!(tick_to_sqrt_price(MIN_TICK) > Decimal::ZERO);
-        assert!(tick_to_sqrt_price(MAX_TICK) > Decimal::ZERO);
-        let (amount0, amount1) = get_amounts_from_liquidity(1_000_000, MIN_TICK, MAX_TICK, 0);
-        assert!(amount0 >= Decimal::ZERO);
-        assert!(amount1 >= Decimal::ZERO);
+        assert_eq!(tick_to_sqrt_price(0), Decimal::ONE);
+
+        // Known Uniswap V3 bounds: 1.0001^(-887272/2) ~= 5.4212e-20, 1.0001^(887272/2) ~= 1.8446e19.
+        let min_expected = dec!(0.000000000000000000054212);
+        let min_actual = tick_to_sqrt_price(MIN_TICK);
+        assert!(
+            ((min_actual - min_expected) / min_expected).abs() < dec!(0.0001),
+            "MIN_TICK sqrt price {min_actual} not close to {min_expected}"
+        );
+
+        let max_expected = dec!(18446744073709551616);
+        let max_actual = tick_to_sqrt_price(MAX_TICK);
+        assert!(
+            ((max_actual - max_expected) / max_expected).abs() < dec!(0.0001),
+            "MAX_TICK sqrt price {max_actual} not close to {max_expected}"
+        );
+
+        // Full-range in-range position with realistic liquidity (10^18) at tick 0:
+        // both amounts equal L * (1 - 5.4212e-20) ~= L.
+        let liquidity = 10u128.pow(18);
+        let expected_liq = Decimal::from(liquidity);
+        let (amount0, amount1) =
+            get_amounts_from_liquidity(liquidity, MIN_TICK, MAX_TICK, 0).unwrap();
+        assert!(
+            (amount0 - expected_liq).abs() < dec!(1),
+            "in-range amount0 {amount0} expected close to {expected_liq}"
+        );
+        assert!(
+            (amount1 - expected_liq).abs() < dec!(1),
+            "in-range amount1 {amount1} expected close to {expected_liq}"
+        );
+
+        // Below range: only token0, matches L * (1/sqrt(p_lower) - 1/sqrt(p_upper)).
+        let (below0, below1) = get_amounts_from_liquidity(liquidity, -1000, 1000, -2000).unwrap();
+        assert_eq!(below1, Decimal::ZERO);
+        let expected_below0 = expected_liq * (tick_to_sqrt_price(1000) - tick_to_sqrt_price(-1000));
+        assert!(
+            ((below0 - expected_below0) / expected_below0).abs() < dec!(0.000001),
+            "below-range amount0 {below0} expected close to {expected_below0}"
+        );
+
+        // Above range: only token1, matches L * (sqrt(p_upper) - sqrt(p_lower)).
+        let (above0, above1) = get_amounts_from_liquidity(liquidity, -1000, 1000, 2000).unwrap();
+        assert_eq!(above0, Decimal::ZERO);
+        let expected_above1 = expected_liq * (tick_to_sqrt_price(1000) - tick_to_sqrt_price(-1000));
+        assert!(
+            ((above1 - expected_above1) / expected_above1).abs() < dec!(0.000001),
+            "above-range amount1 {above1} expected close to {expected_above1}"
+        );
+
+        // Very low ticks where sqrt_upper * sqrt_lower would round to zero in naive division.
+        let (low0, low1) = get_amounts_from_liquidity(1_000, -700_000, -699_000, -700_000).unwrap();
+        assert_eq!(low1, Decimal::ZERO);
+        assert!(low0 > Decimal::ZERO);
+
+        // Extreme overflow cases return Err instead of panicking.
+        assert!(get_amounts_from_liquidity(liquidity, MIN_TICK, MAX_TICK, MIN_TICK).is_err());
+        assert!(get_amounts_from_liquidity(u128::MAX, -1000, 1000, 0).is_err());
     }
 }
