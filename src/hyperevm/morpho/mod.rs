@@ -212,17 +212,16 @@ where
                     return None;
                 }
 
-                let supplied_shares = convert(component.supplied_shares);
-                let total_supply_assets =
-                    convert(U256::from(component.pool.market.totalSupplyAssets));
-                let total_supply_shares =
-                    convert(U256::from(component.pool.market.totalSupplyShares));
-
-                // Convert shares to assets: shares * total_assets / total_shares = assets
-                let supplied_assets = supplied_shares * total_supply_assets / total_supply_shares;
+                // Convert shares to assets: shares * total_assets / total_shares = assets.
+                // Done in U256 because the product overflows types like `Decimal`.
+                let supplied_assets = convert(
+                    component.supplied_shares * U256::from(component.pool.market.totalSupplyAssets)
+                        / U256::from(component.pool.market.totalSupplyShares),
+                );
                 let supply_apy_raw = component.supply_apy.to_u128()?;
                 let supply_apy = convert(U256::from(supply_apy_raw));
-                Some(supplied_assets * supply_apy / total_deposits)
+                // Divide first, `supplied_assets * supply_apy` can overflow too.
+                Some(supplied_assets / total_deposits * supply_apy)
             })
             .fold(zero, |acc, x| acc + x);
 
@@ -494,16 +493,16 @@ where
         let wad: T128 = from_u128(WAD)?;
 
         let meta_morpho = IMetaMorpho::new(address, self.provider.clone());
-        let (fee, supply_queue_len, total_assets, morpho_addr) = self
+        let (fee, withdraw_queue_len, total_assets, morpho_addr) = self
             .provider
             .multicall()
             .add(meta_morpho.fee())
-            .add(meta_morpho.supplyQueueLength())
+            .add(meta_morpho.withdrawQueueLength())
             .add(meta_morpho.totalAssets())
             .add(meta_morpho.MORPHO())
             .aggregate()
             .await?;
-        let supply_queue_len = supply_queue_len.to::<usize>();
+        let withdraw_queue_len = withdraw_queue_len.to::<usize>();
 
         let morpho = IMorpho::new(morpho_addr, self.provider.clone());
 
@@ -512,9 +511,11 @@ where
             fee: U256::from(fee),
             total_deposits: total_assets,
         };
-        for i in 0..supply_queue_len {
+        // The withdraw queue holds every market the vault can have assets in. The supply queue
+        // only lists where new deposits go.
+        for i in 0..withdraw_queue_len {
             // TODO: is there a way to aggregate this?
-            let market_id = meta_morpho.supplyQueue(U256::from(i)).call().await?;
+            let market_id = meta_morpho.withdrawQueue(U256::from(i)).call().await?;
 
             let (config, params, market) = self
                 .provider
@@ -525,7 +526,9 @@ where
                 .aggregate()
                 .await?;
 
+            // An empty market adds nothing to the APY and `apy_with` rejects it.
             if !config.enabled
+                || market.totalSupplyAssets == 0
                 || params.irm.is_zero()
                 || params.collateralToken.is_zero()
                 || params.loanToken.is_zero()
@@ -553,5 +556,80 @@ where
         }
 
         Ok(apy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy::primitives::address;
+    use rust_decimal::{Decimal, dec};
+
+    use super::*;
+
+    #[test]
+    fn vault_apy_does_not_overflow_decimal() {
+        // Gauntlet USDC position in market 0xe7aa0468. shares * assets is 2.4e30 and
+        // `Decimal::MAX` is 7.9e28.
+        let supplied_shares = U256::from(400_675_195_336_398_826u128);
+        let market = Market {
+            totalSupplyAssets: 5_919_394_897_548,
+            totalSupplyShares: 5_919_394_897_548_000_000,
+            totalBorrowAssets: 0,
+            totalBorrowShares: 0,
+            lastUpdate: 0,
+            fee: 0,
+        };
+        let apy = VaultApy {
+            components: vec![VaultSupply {
+                supplied_shares,
+                pool: PoolApy {
+                    params: MarketParams {
+                        loanToken: Address::ZERO,
+                        collateralToken: Address::ZERO,
+                        oracle: Address::ZERO,
+                        irm: Address::ZERO,
+                        lltv: U256::ZERO,
+                    },
+                    market,
+                    borrow: dec!(0.1),
+                    supply: dec!(0.1),
+                },
+                supply_apy: dec!(0.1) * Decimal::from(WAD),
+            }],
+            fee: U256::from(WAD / 10),
+            // Twice what the position is worth.
+            total_deposits: U256::from(801_350_390_672u128),
+        };
+
+        let net = apy.apy(|v| Decimal::from(v.to::<u128>()));
+        // 10% on half of the assets minus the 10% fee.
+        assert!((net - dec!(0.045)).abs() < dec!(0.000001), "net {net}");
+    }
+
+    #[tokio::test]
+    #[ignore = "hits HyperEVM mainnet; run manually"]
+    async fn vault_apy_covers_all_vault_assets() {
+        // Gauntlet USDC keeps most of its assets in markets outside its supply queue.
+        let vault = address!("0x08C00F8279dFF5B0CB5a04d349E7d79708Ceadf3");
+        let client = MetaClient::mainnet().await.unwrap();
+        let apy = client.apy::<f64, _>(vault, |e| e.exp()).await.unwrap();
+
+        let supplied: U256 = apy
+            .components
+            .iter()
+            .filter(|c| c.pool.market.totalSupplyShares > 0)
+            .map(|c| {
+                c.supplied_shares * U256::from(c.pool.market.totalSupplyAssets)
+                    / U256::from(c.pool.market.totalSupplyShares)
+            })
+            .sum();
+        let covered = supplied.to::<u128>() as f64 / apy.total_deposits.to::<u128>() as f64;
+        println!(
+            "{} markets cover {covered:.4} of the assets, net apy {:.4}",
+            apy.market_count(),
+            apy.apy(|v| v.to::<u128>() as f64)
+        );
+        // `totalAssets` includes interest the markets have not accrued yet.
+        assert!((0.98..1.02).contains(&covered), "covered {covered}");
     }
 }
