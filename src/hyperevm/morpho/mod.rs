@@ -212,17 +212,16 @@ where
                     return None;
                 }
 
-                let supplied_shares = convert(component.supplied_shares);
-                let total_supply_assets =
-                    convert(U256::from(component.pool.market.totalSupplyAssets));
-                let total_supply_shares =
-                    convert(U256::from(component.pool.market.totalSupplyShares));
-
-                // Convert shares to assets: shares * total_assets / total_shares = assets
-                let supplied_assets = supplied_shares * total_supply_assets / total_supply_shares;
+                // Convert shares to assets: shares * total_assets / total_shares = assets.
+                // Done in U256 because the product overflows types like `Decimal`.
+                let supplied_assets = convert(
+                    component.supplied_shares * U256::from(component.pool.market.totalSupplyAssets)
+                        / U256::from(component.pool.market.totalSupplyShares),
+                );
                 let supply_apy_raw = component.supply_apy.to_u128()?;
                 let supply_apy = convert(U256::from(supply_apy_raw));
-                Some(supplied_assets * supply_apy / total_deposits)
+                // Divide first, `supplied_assets * supply_apy` can overflow too.
+                Some(supplied_assets / total_deposits * supply_apy)
             })
             .fold(zero, |acc, x| acc + x);
 
@@ -527,7 +526,9 @@ where
                 .aggregate()
                 .await?;
 
+            // An empty market adds nothing to the APY and `apy_with` rejects it.
             if !config.enabled
+                || market.totalSupplyAssets == 0
                 || params.irm.is_zero()
                 || params.collateralToken.is_zero()
                 || params.loanToken.is_zero()
@@ -561,8 +562,49 @@ where
 #[cfg(test)]
 mod tests {
     use alloy::primitives::address;
+    use rust_decimal::{Decimal, dec};
 
     use super::*;
+
+    #[test]
+    fn vault_apy_does_not_overflow_decimal() {
+        // Gauntlet USDC position in market 0xe7aa0468. shares * assets is 2.4e30 and
+        // `Decimal::MAX` is 7.9e28.
+        let supplied_shares = U256::from(400_675_195_336_398_826u128);
+        let market = Market {
+            totalSupplyAssets: 5_919_394_897_548,
+            totalSupplyShares: 5_919_394_897_548_000_000,
+            totalBorrowAssets: 0,
+            totalBorrowShares: 0,
+            lastUpdate: 0,
+            fee: 0,
+        };
+        let apy = VaultApy {
+            components: vec![VaultSupply {
+                supplied_shares,
+                pool: PoolApy {
+                    params: MarketParams {
+                        loanToken: Address::ZERO,
+                        collateralToken: Address::ZERO,
+                        oracle: Address::ZERO,
+                        irm: Address::ZERO,
+                        lltv: U256::ZERO,
+                    },
+                    market,
+                    borrow: dec!(0.1),
+                    supply: dec!(0.1),
+                },
+                supply_apy: dec!(0.1) * Decimal::from(WAD),
+            }],
+            fee: U256::from(WAD / 10),
+            // Twice what the position is worth.
+            total_deposits: U256::from(801_350_390_672u128),
+        };
+
+        let net = apy.apy(|v| Decimal::from(v.to::<u128>()));
+        // 10% on half of the assets minus the 10% fee.
+        assert!((net - dec!(0.045)).abs() < dec!(0.000001), "net {net}");
+    }
 
     #[tokio::test]
     #[ignore = "hits HyperEVM mainnet; run manually"]
