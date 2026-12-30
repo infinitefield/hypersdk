@@ -565,9 +565,17 @@ pub struct PerpDexSchemaInput {
     /// Create the DEX as a HIP-3\* venue, with an allowlist and proxied user operations.
     /// Only settable when the DEX is created. HIP-3\* venues are testnet-only.
     ///
-    /// Omitted from the request (and from the signing hash) when `false`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_star: bool,
+    /// Omitted from the request (and from the signing hash) when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub star_schema: Option<Hip3StarSchemaInput>,
+}
+
+/// HIP-3\* settings for a new perp DEX.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Hip3StarSchemaInput {
+    /// Restrict users with portfolio margin enabled to reducing positions on the venue.
+    pub block_portfolio_margin: bool,
 }
 
 /// Push oracle, mark, and external prices for a DEX.
@@ -1158,7 +1166,7 @@ mod tests {
                         full_name: "zzz".into(),
                         collateral_token: 0,
                         oracle_updater: Some(USER),
-                        is_star: false,
+                        star_schema: None,
                     }),
                 })),
             ),
@@ -1182,7 +1190,7 @@ mod tests {
                 Action::PerpDeploy(PerpDeployAction::DisableDex("zzz".into())),
             ),
             (
-                "perpDeploy/registerAsset2 isStar",
+                "perpDeploy/registerAsset2 starSchema",
                 Action::PerpDeploy(PerpDeployAction::RegisterAsset2(RegisterAsset2 {
                     max_gas: None,
                     asset_request: RegisterAssetRequest2 {
@@ -1197,7 +1205,9 @@ mod tests {
                         full_name: "zzz".into(),
                         collateral_token: 0,
                         oracle_updater: None,
-                        is_star: true,
+                        star_schema: Some(Hip3StarSchemaInput {
+                            block_portfolio_margin: true,
+                        }),
                     }),
                 })),
             ),
@@ -1589,17 +1599,24 @@ mod tests {
             json!({"hip3Star": "modifyApproval"})
         );
 
-        let schema = |is_star| {
+        let schema = |star_schema| {
             serde_json::to_value(PerpDexSchemaInput {
                 full_name: "Test".into(),
                 collateral_token: 0,
                 oracle_updater: None,
-                is_star,
+                star_schema,
             })
             .unwrap()
         };
-        assert_eq!(schema(true)["isStar"], json!(true));
-        assert!(schema(false).get("isStar").is_none());
+        for block_portfolio_margin in [true, false] {
+            assert_eq!(
+                schema(Some(Hip3StarSchemaInput {
+                    block_portfolio_margin
+                }))["starSchema"],
+                json!({"blockPortfolioMargin": block_portfolio_margin})
+            );
+        }
+        assert!(schema(None).get("starSchema").is_none());
     }
 
     /// The exchange hashes an unset `maxGas` and `schema` as `null`, as the Python SDK sends
