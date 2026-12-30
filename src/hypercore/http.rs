@@ -54,7 +54,7 @@ use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::Deserialize;
 use url::Url;
 
-use super::{ApiError, AssetTarget, signing::*};
+use super::{ApiError, AssetTarget, HttpError, error::parse_retry_after, signing::*};
 use crate::hypercore::{
     ActionError, ApiAgent, Builder, CandleInterval, Chain, Cloid, Dex, GossipPriorityAuctionStatus,
     Market, MultiSigConfig, OidOrCloid, OutcomeMeta, PerpMarket, SettledOutcome, Signature,
@@ -401,7 +401,7 @@ impl Client {
         R: for<'de> Deserialize<'de>,
     {
         let request = self.http_client.post(self.url("/info")).json(req);
-        post_json(request, &format!("[{label}] ")).await
+        post_json(request, Some(label)).await
     }
 
     /// Returns all open orders for a user.
@@ -2018,7 +2018,7 @@ impl Client {
         );
 
         let request = self.http_client.post(self.url("/exchange"));
-        async move { post_json(request.json(&res?), "").await }
+        async move { post_json(request.json(&res?), None).await }
     }
 
     /// Send a signed action hashing.
@@ -2051,7 +2051,7 @@ impl Client {
             .post(self.url("/exchange"))
             .timeout(Duration::from_secs(5))
             .json(&req);
-        post_json(request, "").await
+        post_json(request, None).await
     }
 
     /// This client's base URL with its path set to `path`.
@@ -3326,30 +3326,43 @@ impl Client {
 
 /// Decodes a JSON reply from `res`.
 ///
-/// A non-success status becomes an [`ApiError`] carrying the body. Both error messages start
-/// with `prefix`, which callers use to name the endpoint.
-pub(crate) async fn decode_json<R>(res: reqwest::Response, prefix: &str) -> Result<R>
+/// A non-success status becomes an [`HttpError`] carrying the status, headers, body, and parsed
+/// `Retry-After` delay. Both HTTP and JSON errors include `label` when provided.
+pub(crate) async fn decode_json<R>(res: reqwest::Response, label: Option<&str>) -> Result<R>
 where
     R: for<'de> Deserialize<'de>,
 {
     let status = res.status();
-    let bytes = res.bytes().await?;
-    let text = String::from_utf8_lossy(&bytes);
-
     if !status.is_success() {
-        return Err(ApiError(format!("{prefix}HTTP {status} body={text}")).into());
+        let headers = res.headers().clone();
+        let retry_after = parse_retry_after(&headers);
+        let bytes = res.bytes().await?;
+        let body = String::from_utf8_lossy(&bytes).into_owned();
+        return Err(HttpError {
+            label: label.map(str::to_owned),
+            status,
+            headers,
+            body,
+            retry_after,
+        }
+        .into());
     }
 
-    serde_json::from_str(&text).with_context(|| format!("{prefix}body={text}"))
+    let bytes = res.bytes().await?;
+    let text = String::from_utf8_lossy(&bytes);
+    serde_json::from_str(&text).with_context(|| match label {
+        Some(label) => format!("[{label}] body={text}"),
+        None => format!("body={text}"),
+    })
 }
 
 /// Sends `request` and parses the JSON reply.
-async fn post_json<R>(request: reqwest::RequestBuilder, prefix: &str) -> Result<R>
+async fn post_json<R>(request: reqwest::RequestBuilder, label: Option<&str>) -> Result<R>
 where
     R: for<'de> Deserialize<'de>,
 {
     let res = request.send().await?;
-    decode_json(res, prefix).await
+    decode_json(res, label).await
 }
 
 /// Turns the reply to an order, cancel or modify into its per-order statuses.
@@ -3941,11 +3954,28 @@ mod tests {
 
     impl Server {
         async fn start(status: u16, body: &'static str) -> Self {
-            Self::start_delayed(status, body, Duration::ZERO).await
+            Self::start_with(status, &[], body, Duration::ZERO).await
+        }
+
+        async fn start_with_headers(
+            status: u16,
+            headers: &'static [(&'static str, &'static str)],
+            body: &'static str,
+        ) -> Self {
+            Self::start_with(status, headers, body, Duration::ZERO).await
         }
 
         /// Reads each request in full, waits `delay`, then replies with `status` and `body`.
         async fn start_delayed(status: u16, body: &'static str, delay: Duration) -> Self {
+            Self::start_with(status, &[], body, delay).await
+        }
+
+        async fn start_with(
+            status: u16,
+            extra_headers: &'static [(&'static str, &'static str)],
+            body: &'static str,
+            delay: Duration,
+        ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap())
                 .parse()
@@ -3960,8 +3990,15 @@ mod tests {
                         let request = read_request(&mut socket).await;
                         log.lock().unwrap().push(request);
                         tokio::time::sleep(delay).await;
+                        let mut header_block = String::new();
+                        for (name, value) in extra_headers {
+                            header_block.push_str(name);
+                            header_block.push_str(": ");
+                            header_block.push_str(value);
+                            header_block.push_str("\r\n");
+                        }
                         let response = format!(
-                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{header_block}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
                         // The client may have given up already, after a timeout.
@@ -4527,5 +4564,42 @@ mod tests {
             let err = err.downcast::<reqwest::Error>().unwrap();
             assert!(err.is_timeout(), "{err}");
         }
+    }
+
+    #[tokio::test]
+    async fn non_2xx_responses_expose_structured_http_error_and_retry_after() {
+        let server = Server::start_with_headers(
+            429,
+            &[("Retry-After", "7"), ("X-Request-Id", "req-42")],
+            "rate limited",
+        )
+        .await;
+        let client = server.client();
+
+        let info_err = client
+            .candle_snapshot("BTC", CandleInterval::OneMinute, 0, 1_000)
+            .await
+            .unwrap_err();
+        let http = info_err.downcast_ref::<HttpError>().unwrap();
+        assert!(http.is_rate_limited());
+        assert_eq!(http.status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(http.label.as_deref(), Some("candle_snapshot"));
+        assert_eq!(http.body, "rate limited");
+        assert_eq!(http.retry_after, Some(Duration::from_secs(7)));
+        assert_eq!(http.headers["x-request-id"], "req-42");
+        assert_eq!(
+            info_err.to_string(),
+            "[candle_snapshot] HTTP 429 Too Many Requests body=rate limited"
+        );
+
+        let exchange_err = client.noop(&signer(), 1, None, None).await.unwrap_err();
+        let http = exchange_err.downcast_ref::<HttpError>().unwrap();
+        assert!(http.is_rate_limited());
+        assert_eq!(http.label, None);
+        assert_eq!(http.retry_after, Some(Duration::from_secs(7)));
+        assert_eq!(
+            exchange_err.to_string(),
+            "HTTP 429 Too Many Requests body=rate limited"
+        );
     }
 }

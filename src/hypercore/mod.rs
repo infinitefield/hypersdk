@@ -128,6 +128,8 @@ use alloy::{
 use anyhow::Context;
 use chrono::Utc;
 use either::Either;
+#[cfg(feature = "http")]
+pub use error::HttpError;
 /// Re-export error types.
 pub use error::{ActionError, ApiError};
 use rust_decimal::{Decimal, MathematicalOps, RoundingStrategy, prelude::ToPrimitive};

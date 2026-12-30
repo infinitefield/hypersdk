@@ -33,7 +33,7 @@ async fn raw_spot_markets(
     let resp = post_info(&client, core_url, &InfoRequest::SpotMeta)?
         .send()
         .await?;
-    decode_json(resp, "[spotMeta] ").await
+    decode_json(resp, Some("spotMeta")).await
 }
 
 /// Fetches all available spot tokens from HyperCore.
@@ -171,7 +171,7 @@ pub async fn perp_dexes(
         .await
         .context("info")?;
 
-    let dexes: Vec<Option<PerpDex>> = decode_json(resp, "[perpDexs] ").await?;
+    let dexes: Vec<Option<PerpDex>> = decode_json(resp, Some("perpDexs")).await?;
     let dex_list = dexes
         .into_iter()
         .enumerate()
@@ -220,7 +220,7 @@ pub async fn perp_markets(
         .send()
         .await
         .context("meta")?;
-    let data: PerpTokens = decode_json(resp, "[meta] ").await?;
+    let data: PerpTokens = decode_json(resp, Some("meta")).await?;
     let collateral = collateral_token(&spot.tokens, data.collateral_token)?;
     let dex_index = dex.as_ref().map(|dex| dex.index).unwrap_or_default();
 
@@ -273,7 +273,7 @@ pub async fn outcome_meta(
         .await
         .context("info")?;
 
-    decode_json(resp, "[outcomeMeta] ").await
+    decode_json(resp, Some("outcomeMeta")).await
 }
 
 /// Fetch all outcome markets, returning one [`OutcomeMarket`] per side.
@@ -430,7 +430,7 @@ mod tests {
     use url::Url;
 
     use super::*;
-    use crate::hypercore::ApiError;
+    use crate::hypercore::HttpError;
 
     async fn read_body(socket: &mut TcpStream) -> String {
         let mut request = Vec::new();
@@ -531,7 +531,11 @@ mod tests {
                     text.contains(&format!("[{label}] HTTP 429")) && text.contains(body),
                     "{label}: {text}"
                 );
-                assert!(err.downcast_ref::<ApiError>().is_some(), "{label}: {text}");
+                let http = err
+                    .downcast_ref::<HttpError>()
+                    .unwrap_or_else(|| panic!("{label}: {text}"));
+                assert!(http.is_rate_limited(), "{label}: {text}");
+                assert_eq!(http.label.as_deref(), Some(label));
             }
         }
     }
@@ -568,7 +572,11 @@ mod tests {
                 text.contains("[meta] HTTP 429") && text.contains(body),
                 "{text}"
             );
-            assert!(err.downcast_ref::<ApiError>().is_some(), "{text}");
+            let http = err
+                .downcast_ref::<HttpError>()
+                .unwrap_or_else(|| panic!("{text}"));
+            assert!(http.is_rate_limited(), "{text}");
+            assert_eq!(http.label.as_deref(), Some("meta"));
         }
     }
 

@@ -176,12 +176,12 @@ Every fallible call returns `anyhow::Result`, except the four batch order method
 
 | Calls | Return type | What an error means |
 | --- | --- | --- |
-| Info queries (`perps`, `clearinghouse_state`, `open_orders`, `all_mids`, …) | `anyhow::Result<T>` | `ApiError` = non-2xx HTTP (message has `[label] HTTP <status> body=…`); `serde_json::Error` (with body context) = response shape changed; `reqwest::Error` = network or timeout |
+| Info queries (`perps`, `clearinghouse_state`, `open_orders`, `all_mids`, …) | `anyhow::Result<T>` | `HttpError` = non-2xx HTTP (`.status`, `.headers`, `.body`, `.label`, `.retry_after`, `.is_rate_limited()`, displays `[label] HTTP <status> body=…`); `serde_json::Error` (with body context) = response shape changed; `reqwest::Error` = network or timeout |
 | `place`, `cancel_by_cloid` | `Result<Vec<OrderResponseStatus>, ActionError<Cloid>>` | The whole request failed: signing, network, HTTP, or the exchange answered `{"status":"err"}` |
 | `cancel` | `Result<Vec<OrderResponseStatus>, ActionError<u64>>` | same, ids are oids |
 | `modify` | `Result<Vec<OrderResponseStatus>, ActionError<OidOrCloid>>` | same |
 | `market_open`, `modify_order` | `anyhow::Result<Vec<OrderResponseStatus>>` | same, converted into anyhow |
-| Other signed actions returning `()` (`update_leverage`, `send_usdc`, `withdraw`, …) | `anyhow::Result<()>` | `ApiError(msg)` when the exchange answers `{"status":"err"}` or an unexpected response type |
+| Other signed actions returning `()` (`update_leverage`, `send_usdc`, `withdraw`, …) | `anyhow::Result<()>` | `ApiError(msg)` when the exchange answers `{"status":"err"}` or an unexpected response type; `HttpError` on non-2xx HTTP |
 | `twap_order`, `twap_cancel`, `gossip_priority_bid` | `anyhow::Result<Response>` | Transport/HTTP only; you match `Response::Ok` / `Response::Err` yourself |
 
 `ActionError<T>` (`hypersdk::hypercore::ActionError`) has `.message() -> &str`,
@@ -198,7 +198,7 @@ use std::str::FromStr;
 
 use hypersdk::{
     Address,
-    hypercore::{self, ApiError, NonceHandler, PrivateKeySigner, types::UsdSend},
+    hypercore::{self, ApiError, HttpError, NonceHandler, PrivateKeySigner, types::UsdSend},
 };
 use rust_decimal::dec;
 
@@ -216,7 +216,13 @@ async fn main() -> anyhow::Result<()> {
     match result {
         Ok(()) => println!("Transfer succeeded"),
         Err(e) => {
-            if let Some(err) = e.downcast_ref::<ApiError>() {
+            if let Some(http) = e.downcast_ref::<HttpError>() {
+                if http.is_rate_limited() {
+                    println!("Rate limited ({http}), retry after: {:?}", http.retry_after);
+                } else {
+                    println!("HTTP error ({}): {}", http.status, http.body);
+                }
+            } else if let Some(err) = e.downcast_ref::<ApiError>() {
                 println!("API rejected: {err}");
             } else if let Some(err) = e.downcast_ref::<reqwest::Error>() {
                 if err.is_timeout() {

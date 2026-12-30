@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::Parser;
 use hypersdk::{
     Address,
-    hypercore::{self as hypercore, ApiError, types::UsdSend},
+    hypercore::{self as hypercore, ApiError, HttpError, types::UsdSend},
 };
 use rust_decimal::dec;
 
@@ -52,7 +52,13 @@ async fn main() -> anyhow::Result<()> {
     match result {
         Ok(()) => println!("Transfer succeeded"),
         Err(e) => {
-            if let Some(err) = e.downcast_ref::<ApiError>() {
+            if let Some(http) = e.downcast_ref::<HttpError>() {
+                if http.is_rate_limited() {
+                    println!("Rate limited ({http}), retry after: {:?}", http.retry_after);
+                } else {
+                    println!("HTTP error ({}): {}", http.status, http.body);
+                }
+            } else if let Some(err) = e.downcast_ref::<ApiError>() {
                 println!("API rejected: {err}");
             } else if let Some(err) = e.downcast_ref::<reqwest::Error>() {
                 if err.is_timeout() {
