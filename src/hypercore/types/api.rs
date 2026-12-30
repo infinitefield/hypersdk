@@ -1518,7 +1518,7 @@ pub struct TwapOrderParams {
     /// `true` for buy, `false` for sell.
     pub b: bool,
     /// Size.
-    #[serde(with = "rust_decimal::serde::str")]
+    #[serde(with = "crate::hypercore::utils::decimal_normalized")]
     pub s: Decimal,
     /// Reduce only.
     pub r: bool,
@@ -2405,6 +2405,29 @@ mod tests {
             reply,
             Response::Ok(OkResponse::TrailingStop { oid: 77738308 })
         ));
+    }
+
+    #[test]
+    fn twap_size_has_no_trailing_zeros() {
+        use rust_decimal::dec;
+
+        let action = Action::TwapOrder {
+            twap: TwapOrderParams {
+                a: 0,
+                b: true,
+                s: dec!(5.0),
+                r: false,
+                m: 30,
+                t: false,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&action).unwrap(),
+            serde_json::json!({
+                "type": "twapOrder",
+                "twap": {"a": 0, "b": true, "s": "5", "r": false, "m": 30, "t": false}
+            })
+        );
     }
 
     /// The exchange hashes addresses as lowercase hex strings, but `alloy` encodes an `Address`
@@ -3335,6 +3358,20 @@ mod tests {
                     commission_bps: None,
                     signer: Some(other),
                 })),
+            ),
+            // Documented, but the exchange answers HTTP 422 to a size with trailing zeros.
+            (
+                "twapOrder",
+                Action::TwapOrder {
+                    twap: TwapOrderParams {
+                        a: 0,
+                        b: true,
+                        s: dec!(5.0),
+                        r: false,
+                        m: 30,
+                        t: false,
+                    },
+                },
             ),
             // Documented, but the hash depends on `activationPx` being sent as `null` when
             // unset, which only the exchange can confirm.
