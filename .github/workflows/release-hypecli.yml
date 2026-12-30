@@ -13,6 +13,11 @@ on:
         required: true
         type: string
 
+# Runs for the same tag upload to the same release assets, so only the newest may continue.
+concurrency:
+  group: release-hypecli-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
