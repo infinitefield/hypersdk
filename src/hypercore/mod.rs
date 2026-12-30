@@ -1395,7 +1395,7 @@ impl SpotToken {
     /// ```
     #[must_use]
     pub fn to_wei(&self, size: Decimal) -> U256 {
-        to_wei(size, (self.wei_decimals + self.evm_extra_decimals) as u32)
+        to_wei(size, self.total_evm_decimals() as u32)
     }
 
     /// Converts wei representation to a decimal amount.
@@ -1417,7 +1417,7 @@ impl SpotToken {
     /// ```
     #[must_use]
     pub fn from_wei(&self, size: U256) -> Decimal {
-        from_wei(size, (self.wei_decimals + self.evm_extra_decimals) as u32)
+        from_wei(size, self.total_evm_decimals() as u32)
     }
 
     /// Returns whether the token can be bridged to HyperEVM.
