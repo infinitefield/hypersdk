@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `HttpClient::subaccounts` returns an empty list instead of a deserialization error for a user with no subaccounts, for which the exchange answers `null`.
 - `HttpClient::token_details` no longer fails with `invalid type: string "0.0", expected u64` for every token that has a `deployGas` or `deployTime`: the exchange sends `deployGas` as a decimal string and `deployTime` as an ISO timestamp.
 - `to_wei` no longer returns a value ten times too small for amounts whose scaled mantissa needs more than 96 bits (e.g. `to_wei(dec!(100_000_000_000), 18)`), and `from_wei` no longer panics above 2^96 wei or with more than 28 decimals.
+- `SpotToken::total_evm_decimals` returns `wei_decimals + evm_extra_decimals`, the decimals of the EVM contract, instead of adding `sz_decimals` (18 instead of 13 for UETH).
 
 ## [v0.3.1] - 2026-11-13
 
