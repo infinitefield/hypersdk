@@ -2825,10 +2825,14 @@ pub struct CancelByCloid {
 
 /// Schedule cancellation of all orders.
 ///
-/// The optional `time` field can be used to delay the cancellation.
+/// Without a `time` the exchange removes the scheduled cancel.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleCancel {
+    /// Unix timestamp (ms) at which to cancel all orders.
+    ///
+    /// Omitted from the request (and from the signing hash) when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<u64>,
 }
 
@@ -4970,6 +4974,50 @@ mod tests {
 
     use super::*;
     use crate::hypercore::types::api::Response;
+
+    #[test]
+    fn schedule_cancel_omits_unset_time() {
+        let clear = api::Action::ScheduleCancel(ScheduleCancel { time: None });
+        assert_eq!(
+            serde_json::to_string(&clear).unwrap(),
+            r#"{"type":"scheduleCancel"}"#
+        );
+
+        let arm = api::Action::ScheduleCancel(ScheduleCancel { time: Some(1) });
+        assert_eq!(
+            serde_json::to_string(&arm).unwrap(),
+            r#"{"type":"scheduleCancel","time":1}"#
+        );
+    }
+
+    /// Checks that the exchange hashes `scheduleCancel` the way the SDK signs it. Signs with a
+    /// throwaway key, so nothing can take effect.
+    ///
+    /// ```bash
+    /// cargo test --lib schedule_cancel_recovers_the_signer -- --ignored --nocapture
+    /// ```
+    #[cfg(feature = "http")]
+    #[tokio::test]
+    #[ignore = "hits mainnet; run manually when auditing the SDK against the API"]
+    async fn schedule_cancel_recovers_the_signer() {
+        let signer = alloy::signers::local::PrivateKeySigner::random();
+        let client = crate::hypercore::mainnet();
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+
+        for (nonce, time) in [(now, None), (now + 1, Some(now + 60_000))] {
+            let req = api::Action::ScheduleCancel(ScheduleCancel { time })
+                .sign_sync(&signer, nonce, None, None, crate::hypercore::Chain::Mainnet)
+                .unwrap();
+            let reply = match client.send(req).await {
+                Ok(resp) => format!("{resp:?}"),
+                Err(err) => err.to_string(),
+            };
+            println!("signer {:#x} time {time:?} => {reply}", signer.address());
+            // Without the signer's address in the reply the check below would prove nothing.
+            assert!(reply.contains("0x"), "unexpected reply: {reply}");
+            assert_eq!(api::recovered_other_signer(&reply, signer.address()), None);
+        }
+    }
 
     #[test]
     fn test_api_error_response() {
