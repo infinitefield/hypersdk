@@ -1533,6 +1533,18 @@ pub enum FillDirection {
     /// Automatic spot dust conversion.
     #[serde(rename = "Spot Dust Conversion")]
     SpotDustConversion,
+    /// Quote tokens split into both sides of an outcome.
+    #[serde(rename = "Split Outcome")]
+    SplitOutcome,
+    /// Both sides of an outcome merged back into quote tokens.
+    #[serde(rename = "Merge Outcome")]
+    MergeOutcome,
+    /// Shares of every outcome of a question merged back into quote tokens.
+    #[serde(rename = "Merge Question")]
+    MergeQuestion,
+    /// No shares of one outcome converted into Yes shares of the question's other outcomes.
+    #[serde(rename = "Negate Outcome")]
+    NegateOutcome,
 }
 
 impl FillDirection {
@@ -1558,6 +1570,10 @@ impl FillDirection {
             Self::Buy => "Buy",
             Self::Sell => "Sell",
             Self::SpotDustConversion => "Spot Dust Conversion",
+            Self::SplitOutcome => "Split Outcome",
+            Self::MergeOutcome => "Merge Outcome",
+            Self::MergeQuestion => "Merge Question",
+            Self::NegateOutcome => "Negate Outcome",
         }
     }
 }
@@ -5744,6 +5760,30 @@ mod tests {
     }
 
     #[test]
+    fn outcome_conversion_fills_parse() {
+        // Mainnet fills from splitting, merging and negating outcome shares.
+        let fills: Vec<Fill> = serde_json::from_str(
+            r##"[
+                {"coin":"#14751","px":"0.5","sz":"47.0","side":"B","time":1795765465999,"startPosition":"173.0","dir":"Split Outcome","closedPnl":"0.0","hash":"0x6a2cfc94bb0d08216ba60449b27620020268007a560026f30df5a7e77a00e20c","oid":617831717128,"crossed":true,"fee":"0.0","tid":758780241107395,"feeToken":"USDC","twapId":null},
+                {"coin":"#932281","px":"0.5","sz":"137.0","side":"A","time":1798796487053,"startPosition":"587.0","dir":"Merge Outcome","closedPnl":"-37.96375544","hash":"0xcfe40e5f7f74a116d15d044c3c3685018e0026451a77bfe873acb9b23e787b01","oid":647102440657,"crossed":true,"fee":"0.05753999","tid":554044667065903,"feeToken":"USDC","twapId":null},
+                {"coin":"#912490","px":"0.25","sz":"21.0","side":"A","time":1798760850354,"startPosition":"21.0","dir":"Merge Question","closedPnl":"1.89273","hash":"0x48e96338a5c8f5544a63044c34a58701b1007b1e40cc1426ecb20e8b64cccf3e","oid":646939100977,"crossed":true,"fee":"0.0063504","tid":457975858930085,"feeToken":"USDC","twapId":null},
+                {"coin":"#910460","px":"0.33333333","sz":"241.0","side":"B","time":1798796477360,"startPosition":"0.0","dir":"Negate Outcome","closedPnl":"0.0","hash":"0xd668e75c815909b1d7e2044c3c35f80201dd00421c5c28837a3192af405ce39c","oid":647102396471,"crossed":true,"fee":"0.0","tid":15029041649869,"feeToken":"USDC","twapId":null}
+            ]"##,
+        )
+        .unwrap();
+        let dirs: Vec<_> = fills.iter().map(|fill| fill.dir).collect();
+        assert_eq!(
+            dirs,
+            [
+                FillDirection::SplitOutcome,
+                FillDirection::MergeOutcome,
+                FillDirection::MergeQuestion,
+                FillDirection::NegateOutcome,
+            ]
+        );
+    }
+
+    #[test]
     fn fill_direction_serde_values() {
         let cases = [
             (FillDirection::OpenLong, "Open Long"),
@@ -5779,6 +5819,10 @@ mod tests {
             (FillDirection::Buy, "Buy"),
             (FillDirection::Sell, "Sell"),
             (FillDirection::SpotDustConversion, "Spot Dust Conversion"),
+            (FillDirection::SplitOutcome, "Split Outcome"),
+            (FillDirection::MergeOutcome, "Merge Outcome"),
+            (FillDirection::MergeQuestion, "Merge Question"),
+            (FillDirection::NegateOutcome, "Negate Outcome"),
         ];
 
         for (direction, wire) in cases {
