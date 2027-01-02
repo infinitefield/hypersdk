@@ -2096,6 +2096,7 @@ pub enum TimeInForce {
 /// - **SiblingFilledCanceled**: Associated order was filled (e.g., TP/SL pair)
 /// - **DelistedCanceled**: Market was delisted
 /// - **LiquidatedCanceled**: Position was liquidated
+/// - **InsufficientWeiCanceled**: Cancelled due to insufficient spot balance
 /// - **ScheduledCancel**: User-scheduled cancellation executed
 /// - **IocCancelRejected**: IOC order had unfilled portion
 ///
@@ -2161,6 +2162,8 @@ pub enum OrderStatus {
     LiquidatedCanceled,
     /// Outcome market settled
     OutcomeSettledCanceled,
+    /// Cancelled due to insufficient spot balance
+    InsufficientWeiCanceled,
     /// User-scheduled cancellation
     ScheduledCancel,
     /// Cancelled by an internal error
@@ -2256,6 +2259,7 @@ impl OrderStatus {
                 | OrderStatus::DelistedCanceled
                 | OrderStatus::LiquidatedCanceled
                 | OrderStatus::OutcomeSettledCanceled
+                | OrderStatus::InsufficientWeiCanceled
                 | OrderStatus::ScheduledCancel
                 | OrderStatus::InternalCancel
                 | OrderStatus::IocCancelRejected
@@ -6087,6 +6091,13 @@ mod tests {
             OrderStatus::OutcomeSettledCanceled
         ));
         assert!(outcome_settled.status.is_cancelled());
+
+        let insufficient_wei = order("Limit", "Alo", "insufficientWeiCanceled");
+        assert!(matches!(
+            insufficient_wei.status,
+            OrderStatus::InsufficientWeiCanceled
+        ));
+        assert!(insufficient_wei.status.is_cancelled());
     }
 
     #[test]
